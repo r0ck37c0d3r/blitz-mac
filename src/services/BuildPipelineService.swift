@@ -105,11 +105,26 @@ final class ProcessOutputCollector: @unchecked Sendable {
 /// Handles iOS code signing setup, archiving/exporting IPAs, and uploading to TestFlight.
 /// Each method is idempotent — re-running skips already-completed steps via cached signing state.
 actor BuildPipelineService {
-    private static let cliUploadVerifyTimeout = "15s"
-    /// `asc builds upload` without `--wait`: transfer plus a short verify.
-    private static let cliUploadTimeoutSeconds: TimeInterval = 10 * 60
-    /// `asc builds upload --wait`: transfer plus waiting for processing.
-    private static let cliUploadWaitTimeoutSeconds: TimeInterval = 15 * 60
+    // Deadlines inside `asc builds upload` (pinned 7.16.0, `ASCCLIRelease.pinned`).
+    // The CLI has no flag for them; they are its built-in defaults, which
+    // ASC_TIMEOUT / ASC_UPLOAD_TIMEOUT (env or config) would change, so
+    // `ASCCLI.run` removes those variables. Re-check these when the pin moves.
+
+    /// `--wait`: build discovery plus processing (`buildWaitDefaultTimeout`).
+    static let cliBuildWaitSeconds: TimeInterval = 30 * 60
+    /// File transfer, and separately the commit (`asc.DefaultUploadTimeout`).
+    static let cliTransferStepSeconds: TimeInterval = 5 * 60
+    /// Without `--wait`: how long the CLI watches for an immediate ingest failure.
+    static let cliUploadVerifySeconds = 15
+    /// App lookup, upload reservation and process start, on top of the above.
+    static let cliUploadMarginSeconds: TimeInterval = 5 * 60
+
+    /// Blitz kills `asc builds upload` (without `--wait`) after this long.
+    static let cliUploadTimeoutSeconds: TimeInterval =
+        2 * cliTransferStepSeconds + TimeInterval(cliUploadVerifySeconds) + cliUploadMarginSeconds
+    /// Blitz kills `asc builds upload --wait` after this long (45 minutes).
+    static let cliUploadWaitTimeoutSeconds: TimeInterval =
+        2 * cliTransferStepSeconds + cliBuildWaitSeconds + cliUploadMarginSeconds
 
     // MARK: - Signing State (persisted for idempotency)
 
@@ -936,7 +951,7 @@ actor BuildPipelineService {
             args += ["--ipa", artifactPath, "--platform", "IOS"]
         }
         if skipPolling {
-            args += ["--verify-timeout", cliUploadVerifyTimeout]
+            args += ["--verify-timeout", "\(cliUploadVerifySeconds)s"]
         } else {
             args.append("--wait")
         }
@@ -1004,7 +1019,10 @@ actor BuildPipelineService {
         // `ascService` stands for "App Store Connect credentials are configured";
         // the upload itself runs the asc CLI with those credentials.
         if let appId, ascService != nil {
-            emit("Uploading \(platform == .macOS ? "PKG" : "IPA") to App Store Connect...")
+            let artifactKind = platform == .macOS ? "PKG" : "IPA"
+            emit(skipPolling
+                ? "Uploading \(artifactKind) to App Store Connect..."
+                : "Uploading \(artifactKind) to App Store Connect, then waiting up to \(Int(Self.cliBuildWaitSeconds / 60)) minutes for processing...")
             let cliArgs = Self.buildsUploadCommandArguments(
                 appId: appId,
                 artifactPath: ipaPath,

@@ -225,6 +225,16 @@ private struct InstallerFixture {
         "ASC_PROFILE", "ASC_STRICT_AUTH",
     ])
 
+    #expect(ASCCLI.unsetVariables(in: inherited) == ASCCLI.credentialOverrides(in: inherited))
+
+    let withTimeouts = inherited.merging([
+        "ASC_TIMEOUT": "2h", "ASC_TIMEOUT_SECONDS": "7200",
+        "ASC_UPLOAD_TIMEOUT": "2h", "ASC_UPLOAD_TIMEOUT_SECONDS": "7200",
+    ]) { _, new in new }
+    #expect(ASCCLI.unsetVariables(in: withTimeouts) == ASCCLI.credentialOverrides(in: inherited).union([
+        "ASC_TIMEOUT", "ASC_TIMEOUT_SECONDS", "ASC_UPLOAD_TIMEOUT", "ASC_UPLOAD_TIMEOUT_SECONDS",
+    ]))
+
     let environment = ASCCLI.environment(blitzRoot: URL(fileURLWithPath: "/tmp/blitz-root"))
     #expect(environment["ASC_CONFIG_PATH"] == "/tmp/blitz-root/asc-agent/config.json")
     #expect(environment["ASC_BYPASS_KEYCHAIN"] == "1")

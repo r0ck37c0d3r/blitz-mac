@@ -188,6 +188,9 @@ actor MCPExecutor {
 
     // MARK: - Approval Flow
 
+    /// An unanswered approval alert is denied after this long.
+    static let approvalTimeoutSeconds: TimeInterval = 300
+
     private func requestApproval(_ request: ApprovalRequest) async -> Bool {
         let result = await MainActor.run { () -> (approved: Bool, approveAll: Bool) in
             NSApp.activate(ignoringOtherApps: true)
@@ -203,8 +206,7 @@ actor MCPExecutor {
             checkbox.state = .off
             alert.accessoryView = checkbox
 
-            // Auto-deny after 5 minutes
-            let timer = Timer.scheduledTimer(withTimeInterval: 300, repeats: false) { _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: MCPExecutor.approvalTimeoutSeconds, repeats: false) { _ in
                 NSApp.abortModal()
             }
 

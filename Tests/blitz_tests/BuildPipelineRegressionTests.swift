@@ -1,3 +1,5 @@
+import BlitzMCPCommon
+import Foundation
 import Testing
 @testable import Blitz
 
@@ -56,6 +58,39 @@ import Testing
     #expect(args.contains("--ipa"))
     #expect(args.contains("--verify-timeout"))
     #expect(!args.contains("altool"))
+}
+
+@Test func buildsUploadCommandArgumentsWaitForProcessingUnlessSkipped() {
+    let skipping = BuildPipelineService.buildsUploadCommandArguments(
+        appId: "1", artifactPath: "/tmp/App.ipa", platform: .iOS, skipPolling: true
+    )
+    let verifyIndex = skipping.firstIndex(of: "--verify-timeout")
+    #expect(verifyIndex.map { skipping[$0 + 1] } == "15s")
+    #expect(!skipping.contains("--wait"))
+
+    let waiting = BuildPipelineService.buildsUploadCommandArguments(
+        appId: "1", artifactPath: "/tmp/App.pkg", platform: .macOS, skipPolling: false
+    )
+    #expect(waiting.contains("--wait"))
+    #expect(!waiting.contains("--verify-timeout"))
+    #expect(Array(waiting.suffix(2)) == ["--output", "json"])
+}
+
+@Test func uploadTimeoutsOutlastTheCLIAndTheMCPHelperOutlastsTheUpload() {
+    // asc 7.16.0: --wait 30 min, transfer and commit 5 min each.
+    #expect(BuildPipelineService.cliBuildWaitSeconds == 30 * 60)
+    #expect(BuildPipelineService.cliUploadWaitTimeoutSeconds == 45 * 60)
+    #expect(BuildPipelineService.cliUploadWaitTimeoutSeconds
+        > BuildPipelineService.cliBuildWaitSeconds + 2 * BuildPipelineService.cliTransferStepSeconds)
+    #expect(BuildPipelineService.cliUploadTimeoutSeconds
+        > 2 * BuildPipelineService.cliTransferStepSeconds + TimeInterval(BuildPipelineService.cliUploadVerifySeconds))
+
+    // The agent's tool call must not time out while the upload still runs.
+    let helperWait = BlitzMCPTimeouts.response(method: "tools/call", toolName: "app_store_upload")
+    #expect(helperWait == BlitzMCPTimeouts.appStoreUploadResponse)
+    #expect(helperWait >= MCPExecutor.approvalTimeoutSeconds + BuildPipelineService.cliUploadWaitTimeoutSeconds + 5 * 60)
+    #expect(BlitzMCPTimeouts.response(method: "tools/call", toolName: "app_get_state") == BlitzMCPTimeouts.defaultResponse)
+    #expect(BlitzMCPTimeouts.response(method: "initialize", toolName: nil) == BlitzMCPTimeouts.initializeResponse)
 }
 
 @Test func validatedBuildUploadCLIResultRejectsUnuploadedReservations() {

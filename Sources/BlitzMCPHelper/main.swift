@@ -75,11 +75,12 @@ struct BlitzMCPHelper {
         }
 
         let method = json["method"] as? String ?? ""
+        let toolName = (json["params"] as? [String: Any])?["name"] as? String
         return RequestMetadata(
             expectsResponse: json["id"] != nil,
             id: json["id"] ?? NSNull(),
             startupTimeout: method == "initialize" ? 30 : 10,
-            responseTimeout: method == "initialize" ? 30 : 300
+            responseTimeout: BlitzMCPTimeouts.response(method: method, toolName: toolName)
         )
     }
 

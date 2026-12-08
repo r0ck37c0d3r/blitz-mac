@@ -76,6 +76,18 @@ enum ASCCLI {
         Set(environment.keys.filter(isCredentialOverride))
     }
 
+    /// Variables that change the CLI's request, upload and `--wait` deadlines.
+    /// `run` removes them so the CLI keeps the defaults that
+    /// `BuildPipelineService` sizes its process timeout on.
+    static let timeoutOverrides: Set<String> = [
+        "ASC_TIMEOUT", "ASC_TIMEOUT_SECONDS", "ASC_UPLOAD_TIMEOUT", "ASC_UPLOAD_TIMEOUT_SECONDS",
+    ]
+
+    /// Inherited variables `run` removes.
+    static func unsetVariables(in environment: [String: String]) -> Set<String> {
+        credentialOverrides(in: environment).union(timeoutOverrides.intersection(environment.keys))
+    }
+
     /// Longest `run` waits for an install of the pinned CLI (`ASCCLIInstaller`).
     static let installWaitSeconds: TimeInterval = 120
 
@@ -97,7 +109,7 @@ enum ASCCLI {
             executable,
             arguments: arguments,
             environment: environment(blitzRoot: blitzRoot),
-            unsetting: credentialOverrides(in: ProcessInfo.processInfo.environment),
+            unsetting: unsetVariables(in: ProcessInfo.processInfo.environment),
             timeout: timeout
         )
         if captured.timedOut {

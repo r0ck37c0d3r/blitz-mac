@@ -96,6 +96,8 @@ enum ASCCLI {
   from the inherited environment (`ASCCLI.isCredentialOverride`). The shim
   sets `ASC_CONFIG_PATH`, `ASC_BYPASS_KEYCHAIN` and `DO_NOT_TRACK` only when
   they are unset and removes nothing: a user who sets them means it.
+  `run` also removes `ASC_TIMEOUT*` and `ASC_UPLOAD_TIMEOUT*`, so the CLI keeps
+  its built-in deadlines (see Upload timeouts).
 - **Install wait:** `run` first calls
   `ASCCLIInstaller.shared.ensureInstalled(waitingAtMost: 120)`, so it waits
   for an install in progress, or starts one if launch's failed.
@@ -153,11 +155,34 @@ BLITZ_ASC_CLI_LIVE=1 swift test --filter ascCLIInstallerLiveDownload
      `BuildPipelineService.buildsUploadCommandArguments` passes, and
      `--output json` still prints `uploadId`, `fileId`, `uploaded`
      (`BuildUploadResult` in `internal/asc/output_builds.go`);
+   - the CLI's upload deadlines still match the `cli*Seconds` constants in
+     `BuildPipelineService` (see Upload timeouts);
    - every `asc ...` command in `src/resources/rules/blitz-rules.md`,
      `src/resources/CLAUDE.md.template`, `src/resources/skills/` and
      `.claude/skills/` against `asc <command> --help`.
 
 Users get the new release on their next launch.
+
+### Upload timeouts
+
+`asc builds upload` 7.16.0 has no flag for its deadlines; they are built in
+(`internal/cli/builds/builds_commands.go`, `internal/asc/client_core.go`):
+5 minutes for the file transfer and 5 for the commit (`DefaultUploadTimeout`),
+then with `--wait` 30 minutes for build discovery and processing
+(`buildWaitDefaultTimeout`). `ASC_TIMEOUT` would change the wait but also the
+per-request HTTP timeout (30 s), so Blitz does not set it; `ASCCLI.run` removes
+it and `ASC_UPLOAD_TIMEOUT` instead.
+
+Blitz sizes everything above on those numbers:
+
+- `BuildPipelineService` kills the CLI after 45 minutes with `--wait`
+  (transfer + commit + wait + 5 minutes) and after 15 minutes 15 s without it
+  (`--verify-timeout 15s`).
+- The MCP helper waits 60 minutes for an `app_store_upload` reply
+  (`BlitzMCPTimeouts`, approval alert + CLI + API calls); other tool calls get
+  5 minutes.
+
+`uploadTimeoutsOutlastTheCLIAndTheMCPHelperOutlastsTheUpload` checks the chain.
 
 ### PATH in agent sessions
 
