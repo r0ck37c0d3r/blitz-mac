@@ -515,48 +515,9 @@ struct ProjectAgentConfigService {
         ensureProjectSkills(projectDir: projectDir)
     }
 
+    /// Writes the bundled App Store review agent into the project (no git, no network).
     func ensureReviewerAgent(projectDir: URL) {
-        let fm = FileManager.default
-        let claudeDir = projectDir.appendingPathComponent(".claude")
-        let agentRepoDir = claudeDir.appendingPathComponent("app-store-review-agent")
-        let agentsDir = claudeDir.appendingPathComponent("agents")
-        let symlinkPath = agentsDir.appendingPathComponent("reviewer.md")
-        let symlinkExists = fm.fileExists(atPath: symlinkPath.path)
-
-        DispatchQueue.global(qos: .utility).async {
-            let repoURL = BlitzPaths.reviewerAgentRepo
-
-            if fm.fileExists(atPath: agentRepoDir.appendingPathComponent(".git").path) {
-                let pull = Process()
-                pull.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                pull.arguments = ["-C", agentRepoDir.path, "pull", "--quiet", "--ff-only"]
-                pull.standardOutput = FileHandle.nullDevice
-                pull.standardError = FileHandle.nullDevice
-                try? pull.run()
-                pull.waitUntilExit()
-            } else {
-                let clone = Process()
-                clone.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                clone.arguments = ["clone", "--quiet", "--depth", "1", repoURL, agentRepoDir.path]
-                clone.standardOutput = FileHandle.nullDevice
-                clone.standardError = FileHandle.nullDevice
-                try? clone.run()
-                clone.waitUntilExit()
-                guard clone.terminationStatus == 0 else {
-                    print("[ProjectAgentConfigService] Failed to clone app-store-review-agent")
-                    return
-                }
-            }
-
-            if !symlinkExists {
-                try? fm.createDirectory(at: agentsDir, withIntermediateDirectories: true)
-                try? fm.createSymbolicLink(
-                    atPath: symlinkPath.path,
-                    withDestinationPath: "../app-store-review-agent/agents/reviewer.md"
-                )
-                print("[ProjectAgentConfigService] Reviewer agent installed")
-            }
-        }
+        ReviewerAgentInstaller.install(projectDir: projectDir)
     }
 
     func ensureProjectSkills(projectDir: URL) {

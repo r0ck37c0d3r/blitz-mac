@@ -25,7 +25,13 @@ let package = Package(
             dependencies: ["SwiftTerm", "BlitzMCPCommon"],
             path: "src",
             exclude: ["metal", "resources/skills"],
-            resources: [.process("resources"), .copy("templates")],
+            // Vendored agent content is copied as a folder: `.process` would flatten
+            // its tree and clash on duplicate file names (README.md).
+            resources: [
+                .process("resources"),
+                .copy("vendor/app-store-review-agent"),
+                .copy("templates"),
+            ],
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Metal"),

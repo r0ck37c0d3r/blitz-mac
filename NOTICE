@@ -17,3 +17,12 @@ Third-party software
 Blitz downloads, but does not bundle, App Store Connect CLI
 (https://github.com/rorkai/App-Store-Connect-CLI), licensed under the MIT
 License. It is installed at ~/.blitz/bin/asc-real.
+
+Blitz bundles the App Store review agent (src/vendor/app-store-review-agent),
+copied from https://github.com/blitzdotdev/app-store-review-agent (based on
+https://github.com/truongduy2611/app-store-preflight-skills), licensed under
+the MIT License:
+
+    Copyright (c) 2026 truongduy2611
+
+Its full license text ships with it as LICENSE in that folder.
