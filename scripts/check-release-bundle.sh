@@ -1,7 +1,7 @@
 #!/bin/bash
 # Checks a release bundle built by scripts/bundle.sh before it is zipped and
 # published: bundle id, version, source marker, executables, architecture and
-# signature. Used by .github/workflows/build.yml and release.yml.
+# signature, and the bundled App Store review agent. Used by .github/workflows/build.yml and release.yml.
 #
 # Usage: bash scripts/check-release-bundle.sh <path/to/Blitz.app> <arm64|x86_64> [expected-version]
 set -euo pipefail
@@ -30,6 +30,9 @@ for exe in Contents/MacOS/Blitz Contents/Helpers/blitz-macos-mcp; do
     archs="$(lipo -archs "$APP/$exe")"
     [ "$archs" = "$ARCH" ] || fail "$exe is built for '$archs', want $ARCH"
 done
+
+REVIEW_AGENT="Contents/Resources/Blitz_Blitz.bundle/Contents/Resources/app-store-review-agent/agents/reviewer.md"
+[ -s "$APP/$REVIEW_AGENT" ] || fail "$REVIEW_AGENT missing or empty"
 
 codesign --verify --deep --strict "$APP" || fail "codesign verification failed"
 SIGNATURE="$(codesign -dv "$APP" 2>&1 || true)"

@@ -11,8 +11,11 @@ ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Config
 APP_NAME="Blitz"
 IDENTIFIER="com.blitz.macos"
-VERSION=$(node -e "const p=JSON.parse(require('fs').readFileSync('$ROOT_DIR/package.json','utf8')); process.stdout.write(p.version)" 2>/dev/null \
-  || grep '"version"' "$ROOT_DIR/package.json" | head -1 | sed 's/.*: *"\(.*\)".*/\1/')
+VERSION=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT_DIR/package.json" | head -n 1)
+if [ -z "$VERSION" ]; then
+    echo "error: no \"version\" in $ROOT_DIR/package.json" >&2
+    exit 1
+fi
 
 echo "Building $APP_NAME.pkg v$VERSION"
 
@@ -121,7 +124,7 @@ pkgbuild --analyze --root "$BUILD_DIR/payload" "$BUILD_DIR/component.plist"
 /usr/libexec/PlistBuddy -c "Set :0:BundleIsRelocatable false" "$BUILD_DIR/component.plist"
 
 # Bundle-specific scripts with 1-hour timeout (default 10 min is too short
-# for postinstall on slow connections — Node + Python + idb downloads)
+# for postinstall on slow connections — Python + idb downloads)
 /usr/libexec/PlistBuddy -c "Add :0:BundlePreInstallScriptPath  string blitz-preinstall"    "$BUILD_DIR/component.plist"
 /usr/libexec/PlistBuddy -c "Add :0:BundlePostInstallScriptPath string blitz-postinstall"   "$BUILD_DIR/component.plist"
 /usr/libexec/PlistBuddy -c "Add :0:BundleInstallScriptTimeout  integer 3600"               "$BUILD_DIR/component.plist"

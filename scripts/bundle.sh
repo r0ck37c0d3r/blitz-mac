@@ -51,8 +51,11 @@ else
 fi
 
 # Read version from package.json
-VERSION=$(node -e "const p=JSON.parse(require('fs').readFileSync('$ROOT_DIR/package.json','utf8')); process.stdout.write(p.version)" 2>/dev/null \
-  || grep '"version"' "$ROOT_DIR/package.json" | head -1 | sed 's/.*: *"\(.*\)".*/\1/')
+VERSION=$(sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT_DIR/package.json" | head -n 1)
+if [ -z "$VERSION" ]; then
+    echo "error: no \"version\" in $ROOT_DIR/package.json" >&2
+    exit 1
+fi
 echo "Building $APP_NAME.app ($BUNDLE_ID) v$VERSION ($CONFIG)..."
 
 # Repository this build comes from, written to Info.plist as BlitzSourceRepository.

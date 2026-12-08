@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.0.36
+- First release of the independently maintained fork (r0ck37c0d3r/blitz-mac). Updates now come from this fork's releases
+- Agents control the simulator through Blitz's own MCP server: read the screen, tap, swipe, type, press buttons, launch apps, take screenshots
+- Blitz no longer installs or configures the blitz-iphone server and no longer needs Node.js. Leftover blitz-iphone entries are removed from projects
+- Simulator taps and swipes work under Xcode 27 on Apple silicon, and failed taps are reported instead of ignored
+- App Store Connect calls are made by the app itself, and agents get the community asc CLI at a pinned, verified release
+- The App Store review agent ships inside the app
+- Build uploads can run as long as App Store processing takes
+- No telemetry. App Wall is removed
+- Credential files are readable only by you, and agent launches leave no Blitz variables in your shell
+- One-line install script, and a separate dev build that can sit next to the release build
+
 ## 1.0.35
 - Blitz now detects all of your apps in App Store Connect and imports them into the dashboard, no more manual bundleID setup for existing projects. 
 - Screenshot tab has been greatly simplified 

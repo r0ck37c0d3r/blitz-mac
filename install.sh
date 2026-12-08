@@ -56,7 +56,7 @@ Options:
   --version vX.Y.Z  Install this release instead of the latest one.
   --replace         Replace an existing Blitz.app that is not a build of this fork.
   --open            Open Blitz when the install is done.
-  --skip-setup      Do not run the setup script (Node.js, iphone-mcp, Python, idb) after installing.
+  --skip-setup      Do not run the setup script (Python + fb-idb, idb companion) after installing.
   --uninstall       Remove Blitz.app. Keeps your data in ~/.blitz.
   --purge           With --uninstall: also remove ~/.blitz, after showing what it holds and
                     asking for confirmation in the terminal.
@@ -357,8 +357,8 @@ EOF
     if [ "$opt_skip_setup" = 1 ]; then
         setup_ok=2
     else
-        step "Setting up simulator tools in $BLITZ_DATA (Node.js, iphone-mcp, Python + fb-idb, idb companion)"
-        info "This downloads about 150 MB the first time and can take a few minutes."
+        step "Setting up simulator tools in $BLITZ_DATA (Python + fb-idb, idb companion)"
+        info "This downloads about 60 MB the first time and can take a few minutes."
         if ! env BLITZ_SETUP_NO_LAUNCH=1 bash "$setup" --no-launch < /dev/null; then
             setup_ok=0
         fi

@@ -27,24 +27,11 @@ Interpretation:
 
 ### Remaining postinstall and launch-time costs
 
-- Node runtime bootstrap in `postinstall`:
-  - Warm path: `0.07s`
-  - Cold path: `44.33s`
-- Python + `idb` bootstrap in `postinstall`:
-  - Warm path: `0.69s`
-  - Cold path: `43.57s`
-- Launch-time `updateIphoneMCP()` npm refresh:
-  - Cold path: `38.64s`
-  - Warm path: `3.24s`
+Measured before the Node runtime and `iphone-mcp` were removed (both are gone now):
 
-Interpretation:
-- First install savings from removing the remaining `postinstall` bootstraps are about `87.9s` total:
-  - `44.33s` Node
-  - `43.57s` Python + `idb`
-- Normal auto-update savings are small in the steady state:
-  - Python + `idb` already skip during auto-update
-  - Node warm check is about `0.07s`
-- Launch-time `updateIphoneMCP()` was a recurring background tax of about `3.24s` per launch even on the warm path.
+- Node runtime bootstrap in `postinstall`: warm `0.07s`, cold `44.33s` (removed).
+- Launch-time `updateIphoneMCP()` npm refresh: warm `3.24s`, cold `38.64s` (removed).
+- Python + `idb` bootstrap in `postinstall`: warm `0.69s`, cold `43.57s`. Auto-update skips it and only refreshes the idb companion.
 
 ## Decisions Applied
 

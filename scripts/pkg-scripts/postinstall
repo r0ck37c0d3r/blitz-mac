@@ -1,8 +1,8 @@
 #!/bin/bash
-# Blitz setup script. Installs the tools Blitz uses for simulator interaction
-# into ~/.blitz: Node.js runtime, @blitzdev/iphone-mcp, Python 3 + fb-idb and
-# the idb companion. Safe to run again: pieces already at the pinned version
-# are left alone.
+# Blitz setup script. Installs the tools Blitz uses for simulator taps, swipes
+# and typing into ~/.blitz: Python 3 + fb-idb and the idb companion. Removes
+# ~/.blitz/node-runtime, which older versions installed. Safe to run again:
+# pieces already at the pinned version are left alone.
 #
 # Callers:
 #   - the installer package, as root (arguments: package path, target, volume);
@@ -15,12 +15,12 @@
 #   --no-launch  Do not quit and reopen Blitz at the end.
 #                Same as BLITZ_SETUP_NO_LAUNCH=1.
 #
-# Exit status: 0 when every required piece is in place, 1 when one is not
-# (Node.js, Python 3 + fb-idb, idb companion). @blitzdev/iphone-mcp is
-# optional: agent configs fall back to `npx -y @blitzdev/iphone-mcp`.
-# In the updater (BLITZ_UPDATE_CONTEXT=auto-update) only Node.js is required,
-# because the updater reports any non-zero exit as a failed update after the
-# new app is already in place.
+# Exit status: 0 when Python 3 + fb-idb and the idb companion are in place,
+# 1 when one is not or ~/.blitz cannot be created.
+# In the updater (BLITZ_UPDATE_CONTEXT=auto-update) the script only refreshes
+# the idb companion and always exits 0: the updater runs it after the new app
+# is in place and reports any non-zero exit as a failed update (and does not
+# relaunch). Failures go to the log.
 #
 # Testing only: BLITZ_HOME sets the Blitz data folder (default ~/.blitz).
 # The app itself always uses ~/.blitz. With BLITZ_HOME set, the script does
@@ -62,9 +62,6 @@ if ! { : >> "$LOG"; } 2>/dev/null; then
 fi
 chmod 666 "$LOG" 2>/dev/null || true
 
-export CI=true
-export WRANGLER_SEND_METRICS=false
-
 # log: log file only. say: log file and terminal. warn: log file and stderr.
 log() { echo "$*" >> "$LOG"; }
 say() {
@@ -103,6 +100,7 @@ else
     TARGET_HOME="${HOME:-}"
     if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
         echo "FATAL: HOME is not set to an existing folder" | tee -a "$LOG" >&2
+        if [ "$UPDATE_CONTEXT" = "auto-update" ]; then exit 0; fi
         exit 1
     fi
 fi
@@ -122,7 +120,6 @@ own() {
 }
 
 BLITZ_ROOT="${BLITZ_HOME:-$TARGET_HOME/.blitz}"
-USER_TMPDIR=$(run_as_user getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "/tmp")
 if [ -n "$UPDATE_CONTEXT" ]; then CONTEXT="$UPDATE_CONTEXT"
 elif [ "$IS_ROOT" = true ]; then CONTEXT="pkg"
 else CONTEXT="terminal"; fi
@@ -144,6 +141,8 @@ show_error() {
 fail() {
     show_error "$1"
     log "=== Postinstall FAILED ==="
+    # The updater treats a non-zero exit as a failed update (see header).
+    if [ "$UPDATE_CONTEXT" = "auto-update" ]; then exit 0; fi
     exit 1
 }
 
@@ -207,84 +206,19 @@ else
 fi
 
 # ============================================================================
-# Node.js runtime in ~/.blitz/node-runtime (required)
+# Leftovers from older versions
 # ============================================================================
 
-T_STEP=$(date +%s)
-NODE_VERSION="v22.16.0"
-BLITZ_NODE_DIR="$BLITZ_ROOT/node-runtime"
-NODE_DIR=""
-
-if [ -x "$BLITZ_NODE_DIR/bin/node" ]; then
-    EXISTING_NODE=$("$BLITZ_NODE_DIR/bin/node" --version 2>/dev/null || echo "")
-    if [ "$EXISTING_NODE" = "$NODE_VERSION" ]; then
-        say "OK: Node.js $NODE_VERSION already installed at $BLITZ_NODE_DIR"
-        NODE_DIR="$BLITZ_NODE_DIR/bin"
+# Versions before 1.0.36 installed Node.js and @blitzdev/iphone-mcp into
+# ~/.blitz/node-runtime. Nothing uses it any more.
+if [ -e "$BLITZ_ROOT/node-runtime" ] || [ -L "$BLITZ_ROOT/node-runtime" ]; then
+    if rm -rf "${BLITZ_ROOT:?}/node-runtime" 2>> "$LOG"; then
+        say "Removed $BLITZ_ROOT/node-runtime (Node.js runtime from an older Blitz; no longer used)"
     else
-        log "Node.js version mismatch (${EXISTING_NODE:-unknown} vs $NODE_VERSION), reinstalling..."
-        rm -rf "${BLITZ_NODE_DIR:?}"
+        warn "Could not remove $BLITZ_ROOT/node-runtime; it is no longer used and can be deleted"
     fi
 fi
-
-if [ -z "$NODE_DIR" ]; then
-    show_progress "Installing Node.js $NODE_VERSION..."
-    if [ "$(uname -m)" = "arm64" ]; then NODE_ARCH="arm64"; else NODE_ARCH="x64"; fi
-    NODE_TARBALL="node-${NODE_VERSION}-darwin-${NODE_ARCH}.tar.gz"
-    NODE_URL="https://nodejs.org/dist/${NODE_VERSION}/${NODE_TARBALL}"
-    NODE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/blitz-node.XXXXXX")
-
-    if curl -fsSL "$NODE_URL" -o "$NODE_TMP/$NODE_TARBALL" 2>> "$LOG" \
-        && mkdir -p "$BLITZ_NODE_DIR" \
-        && tar -xzf "$NODE_TMP/$NODE_TARBALL" -C "$BLITZ_NODE_DIR" --strip-components=1 2>> "$LOG"; then
-        own "$BLITZ_NODE_DIR"
-        NODE_DIR="$BLITZ_NODE_DIR/bin"
-        say "Node.js $("$NODE_DIR/node" --version 2>/dev/null) installed to $BLITZ_NODE_DIR"
-    else
-        log "ERROR: Failed to download or unpack Node.js from $NODE_URL"
-        rm -rf "${BLITZ_NODE_DIR:?}"
-    fi
-    rm -rf "${NODE_TMP:?}"
-fi
-
-if [ -z "$NODE_DIR" ] || [ ! -x "$NODE_DIR/node" ]; then
-    fail "Failed to install Node.js $NODE_VERSION. Check $LOG for details."
-fi
-rm -f "$BLITZ_ROOT/node-bin-path" 2>/dev/null || true
-log "TIMING: node install took $(( $(date +%s) - T_STEP ))s"
-
-# ============================================================================
-# @blitzdev/iphone-mcp in the bundled Node runtime (optional)
-# ============================================================================
-
-T_STEP=$(date +%s)
-NPM_BIN="$NODE_DIR/npm"
-IPHONE_MCP_BIN="$NODE_DIR/iphone-mcp"
-IPHONE_MCP_NOTE="the blitz-iphone MCP server falls back to 'npx -y @blitzdev/iphone-mcp'. Upstream marked the package deprecated on 2026-12-08."
-
-if [ -x "$NPM_BIN" ]; then
-    show_progress "Installing @blitzdev/iphone-mcp..."
-    if run_as_user \
-        env \
-            "HOME=$TARGET_HOME" \
-            "PATH=$NODE_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
-            "npm_config_cache=$USER_TMPDIR/blitz-npm-cache" \
-            "npm_config_loglevel=error" \
-            "npm_config_update_notifier=false" \
-            "$NPM_BIN" install -g --prefix "$BLITZ_NODE_DIR" @blitzdev/iphone-mcp@latest > /dev/null 2>> "$LOG"; then
-        if [ -x "$IPHONE_MCP_BIN" ]; then
-            say "OK: iphone-mcp ready at $IPHONE_MCP_BIN"
-        else
-            warn "npm installed @blitzdev/iphone-mcp but $IPHONE_MCP_BIN is missing; $IPHONE_MCP_NOTE"
-        fi
-    elif [ -x "$IPHONE_MCP_BIN" ]; then
-        warn "Could not refresh @blitzdev/iphone-mcp from npm; keeping the installed copy at $IPHONE_MCP_BIN"
-    else
-        warn "npm could not provide @blitzdev/iphone-mcp; $IPHONE_MCP_NOTE"
-    fi
-else
-    warn "npm not found at $NPM_BIN; skipping @blitzdev/iphone-mcp"
-fi
-log "TIMING: iphone-mcp install took $(( $(date +%s) - T_STEP ))s"
+rm -f "${BLITZ_ROOT:?}/node-bin-path" 2>/dev/null || true
 
 # ============================================================================
 # Python 3 + fb-idb and the idb companion
@@ -292,9 +226,9 @@ log "TIMING: iphone-mcp install took $(( $(date +%s) - T_STEP ))s"
 
 # Install or upgrade idb_companion in ~/.blitz/idb-companion.
 # See docs/idb-companion.md. bin/idb_companion is the stable entry point that
-# Blitz, @blitzdev/iphone-mcp and `idb --companion-path` all call; the
-# marker file records which pinned build is installed, so a stale build is
-# replaced and a current one is left alone. The new build is staged and
+# Blitz and `idb --companion-path` call; the marker file records which pinned
+# build is installed, so a stale build is replaced and a current one is left
+# alone. The new build is staged and
 # verified next to the old one and swapped in only once complete; the old
 # build is kept as ~/.blitz/idb-companion-<version>.bak.
 install_idb_companion() {
@@ -509,7 +443,7 @@ fi
 log "TIMING: postinstall total took $(( $(date +%s) - T_POSTINSTALL_START ))s"
 
 if [ "${#FAILED[@]}" -gt 0 ]; then
-    show_error "Blitz setup could not install: ${FAILED[*]}. Simulator taps and swipes need these. Run the setup again later; details are in $LOG."
+    show_error "Blitz setup could not install: ${FAILED[*]}. Simulator taps, swipes and typing need these. Run the setup again later; details are in $LOG."
     log "=== Postinstall FAILED ==="
     exit 1
 fi

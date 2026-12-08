@@ -18,7 +18,6 @@ Blitz App (Swift)
 | Requirement | How to check | Notes |
 |---|---|---|
 | Xcode (14+) | `xcodebuild -version` | Must be installed, not just CLI tools |
-| Node.js | `node --version` | Used for JWT generation (ES256 signing) |
 | OpenSSL 3.x | `openssl version` | Homebrew version; needed for `-legacy` p12 flag |
 | ASC API Key (.p8) | Stored in `~/.blitz/{projectId}/asc-credentials.json` | Admin role required |
 | Apple Developer Account | Member of Apple Developer Program | $99/year enrollment |
@@ -687,7 +686,7 @@ PATCH /v1/reviewSubmissions/<REVIEW_SUB_ID>
 
 These are straightforward API calls, fast, and benefit from being always available:
 
-- JWT generation (port Node.js crypto to Swift `CryptoKit` / `Security` framework)
+- JWT generation (ES256 with `CryptoKit`; done in `ASCAPIClient`)
 - All ASC API calls (metadata, screenshots, versions, submissions)
 - Certificate creation + keychain installation
 - Provisioning profile creation + installation

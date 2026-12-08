@@ -13,7 +13,9 @@ This is an independently maintained fork of [blitzdotdev/blitz-mac](https://gith
 - Agents get the unmodified community [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI) at a pinned, checksum-verified release, with its telemetry off.
 - No telemetry. The App Wall is removed.
 - Agent launches leave no Blitz variables in your shell. Credential files are owner-only.
-- The detached `iphone-mcp` server stops when its MCP client exits.
+- Agents control the simulator through Blitz's own MCP server (`device_*` tools). The deprecated `@blitzdev/iphone-mcp` server is no longer installed or configured; Blitz removes leftover `blitz-iphone` entries from project configs.
+- The App Store review agent ships inside the app instead of being cloned from GitHub into each project.
+- The `asc` skills come from a pinned commit of [rorkai/app-store-connect-cli-skills](https://github.com/rorkai/app-store-connect-cli-skills), moved together with the CLI pin, instead of a clone pulled per project.
 - One-line install from releases that GitHub Actions builds from the tagged source. The updater reads only this fork's releases. A separate dev build (`Blitz Dev.app`) can sit next to the release build.
 
 ## Install
@@ -38,7 +40,7 @@ The script downloads the latest release for your Mac, checks its checksum and si
 
 ### Build from source
 
-Node.js is not needed to build; the app's Node runtime comes from the setup script.
+Node.js is not needed to build or run Blitz.
 
 ```bash
 git clone https://github.com/r0ck37c0d3r/blitz-mac.git
@@ -62,7 +64,7 @@ ditto .build/Blitz.app /Applications/Blitz.app
 
 ### Setup script
 
-The installer runs it for you. A build from source needs it once; without it, simulator taps and swipes fail and the `blitz-iphone` MCP server does not start. Screen capture, App Store Connect and the `asc` CLI work without it. Run it as your own user (not with `sudo`):
+The installer runs it for you. A build from source needs it once; without it, taps in the simulator view and the `device_*` tools that read or drive the screen (describe, tap, swipe, type, buttons, keys) fail. Screen capture, screenshots, launching apps, App Store Connect and the `asc` CLI work without it. Run it as your own user (not with `sudo`):
 
 ```bash
 bash scripts/pkg-scripts/postinstall --no-launch
@@ -72,12 +74,10 @@ It installs into `~/.blitz`:
 
 | Piece | Location |
 | --- | --- |
-| Node.js 22.16.0 | `~/.blitz/node-runtime` |
-| `@blitzdev/iphone-mcp` (latest from npm, optional) | `~/.blitz/node-runtime/bin/iphone-mcp` |
 | Python 3.12 and fb-idb 1.1.7 | `~/.blitz/python` |
 | idb companion (v1.8.0 on Apple silicon, v1.1.8 on Intel) | `~/.blitz/idb-companion` |
 
-Pieces already at the pinned version are skipped, so it is safe to run again: to update `iphone-mcp`, or after the idb companion pin changes. It prints its progress and writes a log to `/tmp/blitz_install.log`, and exits non-zero if Node.js, Python + fb-idb or the idb companion could not be installed. Without `--no-launch` it quits a running Blitz and opens `/Applications/Blitz.app` at the end, which is what the installer package and the in-app updater rely on.
+Pieces already at the pinned version are skipped, so it is safe to run again, for example after the idb companion pin changes. It also removes `~/.blitz/node-runtime`, which older versions installed. It prints its progress and writes a log to `/tmp/blitz_install.log`, and exits non-zero if Python + fb-idb or the idb companion could not be installed. Without `--no-launch` it quits a running Blitz and opens `/Applications/Blitz.app` at the end, which is what the installer package and the in-app updater rely on.
 
 Alternatively, build an unsigned installer package and install it, which runs the same setup plus Xcode checks (this is what `npm run install:local` does):
 
@@ -107,7 +107,7 @@ sudo installer -pkg build/Blitz-*.pkg -target /
 | **TestFlight** | Builds, tester groups, beta information, feedback |
 | **Insights** | Analytics and customer reviews |
 | **iOS Simulator** | Boot and shut down, live screen capture, touch and swipe |
-| **MCP server (37 tools)** | Coding agents drive navigation, projects, simulator, App Store Connect forms, screenshots, and the build, sign and upload pipeline |
+| **MCP server (48 tools)** | Coding agents drive navigation, projects, the simulator (read the screen, tap, type, launch apps, screenshots), App Store Connect forms, screenshots, and the build, sign and upload pipeline |
 | **`asc` CLI** | `asc` command in Blitz agent sessions, signed in with the API key you entered in Blitz. Runs the [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI), which Blitz downloads at a pinned, checksum-verified release at launch. [Details](docs/asc.md) |
 
 Demo of submitting an app for review, recorded by the original project on an earlier version:
@@ -116,31 +116,32 @@ https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
 
 ## MCP setup
 
-Blitz configures agents for you. For each project it opens, creates or imports, it writes `.mcp.json` (Claude Code), `.codex/config.toml` (Codex) and `opencode.json` (OpenCode) with two servers:
+Blitz configures agents for you. For each project it opens, creates or imports, it writes `.mcp.json` (Claude Code), `.codex/config.toml` (Codex) and `opencode.json` (OpenCode) with one server, `blitz-macos`. It is served by `~/.blitz/blitz-macos-mcp`, which Blitz copies there at launch, and talks to the running app over a Unix socket. Projects set up by an older Blitz get their `blitz-iphone` entries removed the next time they are opened.
 
-- `blitz-macos`: the app's own tools, served by `~/.blitz/blitz-macos-mcp`, which Blitz copies there at launch. It talks to the running app over a Unix socket.
-- `blitz-iphone`: simulator and device interaction from `@blitzdev/iphone-mcp` (needs the [setup script](#setup-script)).
+The `device_*` tools act on the booted iOS simulator: describe the screen (accessibility tree), tap, swipe, type text, press hardware buttons and keys, launch, terminate and list apps, run a batch of actions, and take a screenshot. Reading and driving the screen needs the [setup script](#setup-script).
 
-For another MCP client, add a stdio server whose command is `~/.blitz/blitz-macos-mcp` (absolute path). Tools that change something ask for approval in the app. Start Claude Code or Codex in Blitz's built-in terminal or in your own.
+Tools that change App Store Connect data, projects or settings, or run the build pipeline, ask for approval in the app unless you allow that category in Settings; device tools, navigation and queries do not. A session that is already open keeps the tool list it started with; restart it after updating Blitz.
 
-## Still depends on upstream
+For another MCP client, add a stdio server whose command is `~/.blitz/blitz-macos-mcp` (absolute path). Start Claude Code or Codex in Blitz's built-in terminal or in your own.
 
-- `@blitzdev/iphone-mcp` (npm): the `blitz-iphone` MCP server. The setup script installs the latest version; if it is missing, agent configs fall back to `npx -y @blitzdev/iphone-mcp`.
-- [blitzdotdev/app-store-review-agent](https://github.com/blitzdotdev/app-store-review-agent): a reviewer agent that Blitz clones into each project's `.claude/` when the project is opened, created or imported, and updates with `git pull` after that.
+## Third-party components
 
-Plans to fork these are in [docs/TODO.md](docs/TODO.md).
+- From [rorkai](https://github.com/rorkai): the [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI) binary at a pinned release, and the [asc skills](https://github.com/rorkai/app-store-connect-cli-skills) at a pinned commit. See [docs/asc.md](docs/asc.md).
+- From Meta: the idb companion and the fb-idb client, installed by the setup script. See [docs/idb-companion.md](docs/idb-companion.md).
+- Nothing from the original Blitz team is downloaded at runtime. The App Store review agent is part of the app (see [NOTICE](NOTICE)).
 
 ## Known issues
 
-- `@blitzdev/iphone-mcp` reports failed taps and swipes as success. Blitz's own simulator input reports failures. See [docs/idb-companion.md](docs/idb-companion.md).
+- The device tools work with iOS simulators only, not physical devices.
+- On Intel Macs with Xcode 27, taps and typing fail (idb companion v1.1.8); describing the screen and screenshots work. See [docs/idb-companion.md](docs/idb-companion.md).
 
 ## Security and privacy
 
 - **No telemetry.** Blitz sends no analytics or usage data, and runs the `asc` CLI with its usage telemetry off (`DO_NOT_TRACK=1`).
 - **Network requests depend on the features you use.**
-  - The app: Apple's App Store Connect API and website (and Apple ID sign-in, if you use the web session); GitHub at launch for the pinned `asc` CLI binary; GitHub for update checks (release build only, against `r0ck37c0d3r/blitz-mac`); `git clone`/`git pull` of `blitzdotdev/app-store-review-agent` and `rorkai/app-store-connect-cli-skills` into each project you open.
+  - The app: Apple's App Store Connect API and website (and Apple ID sign-in, if you use the web session); GitHub at launch for the pinned `asc` CLI binary; GitHub once per pin for the `rorkai/app-store-connect-cli-skills` commit; GitHub for update checks (release build only, against `r0ck37c0d3r/blitz-mac`).
   - The installer: GitHub (this fork's release files).
-  - The setup script: nodejs.org, the npm registry, GitHub (Python build, idb companion) and PyPI (fb-idb).
+  - The setup script: GitHub (Python build, idb companion) and PyPI (fb-idb).
 - **The MCP server is local only.** It listens on a Unix socket (`/tmp/blitz-mcp-<uid>.sock`), not on a network port.
 - **Credential files are owner-only.** Files holding App Store Connect keys or web sessions (`~/.blitz/asc-credentials.json`, `~/.blitz/asc-agent/`, signing keys in `~/.blitz/signing/`) are written as mode 0600 in 0700 folders; older files are tightened at launch.
 - **Screen capture** is limited to the iOS Simulator window. The app does not read contacts, photos or location.
