@@ -10,6 +10,7 @@
 - The App Store review agent ships inside the app
 - Build uploads can run as long as App Store processing takes
 - No telemetry. App Wall is removed
+- New projects no longer let agents run curl without asking, and the shared agent folder no longer pre-approves python3
 - Credential files are readable only by you, and agent launches leave no Blitz variables in your shell
 - One-line install script, and a separate dev build that can sit next to the release build
 - Blitz edits only its own entries in your agent config files (`.mcp.json`, `opencode.json`, `.codex/config.toml`, Claude settings) and keeps their formatting, key order and your own settings. It leaves a file it cannot read safely untouched, and saves a copy beside the file before changing it (`<name>.blitz-backup-<time>`: the original and the two newest are kept, with the file's permissions)

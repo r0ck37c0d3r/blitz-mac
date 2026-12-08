@@ -36,7 +36,6 @@ struct ProjectAgentConfigService {
         var allowList: [String] = [
             "mcp__blitz-macos__asc_set_credentials",
             "mcp__blitz-macos__asc_web_auth",
-            "Bash(python3:*)",
         ]
         if whitelistBlitzMCP {
             allowList = Self.allBlitzMCPToolPermissions()
@@ -342,15 +341,13 @@ struct ProjectAgentConfigService {
                 ) }
             } else {
                 var defaultAllow: [String] = [
-                    "Bash(curl:*)",
                     "Bash(xcrun simctl terminate:*)",
                     "Bash(xcrun simctl launch:*)",
                     "mcp__blitz-macos__app_get_state",
                 ]
                 if whitelistBlitzMCP {
                     defaultAllow = Self.allBlitzMCPToolPermissions() + [
-                        "Bash(curl:*)",
-                        "Bash(xcrun simctl terminate:*)",
+                            "Bash(xcrun simctl terminate:*)",
                         "Bash(xcrun simctl launch:*)",
                     ]
                 }

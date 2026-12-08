@@ -223,3 +223,21 @@ private let offlineSkills = ASCSkillsCheckout(
     #expect(!fm.fileExists(atPath: root.appendingPathComponent("gesture-events.sock").path))
     #expect(fm.fileExists(atPath: root.appendingPathComponent("bin/asc").path))
 }
+
+@Test func newClaudeSettingsPreAllowNoGeneralShellCommands() throws {
+    let base = try makeTempDirectory("blitz-claude-new-settings")
+    defer { try? FileManager.default.removeItem(at: base) }
+
+    for whitelist in [true, false] {
+        let id = whitelist ? "on" : "off"
+        var service = ProjectAgentConfigService(baseDirectory: base)
+        service.ascSkillsCheckout = offlineSkills
+        service.ensureClaudeFiles(projectId: id, projectType: .swift, whitelistBlitzMCP: whitelist)
+
+        let settings = try readJSON(base.appendingPathComponent("\(id)/.claude/settings.local.json"))
+        let allow = try #require((settings["permissions"] as? [String: Any])?["allow"] as? [String])
+        // curl and python3 can send any file anywhere; the agent must ask for them.
+        let bash = allow.filter { $0.hasPrefix("Bash(") }
+        #expect(bash == ["Bash(xcrun simctl terminate:*)", "Bash(xcrun simctl launch:*)"])
+    }
+}
