@@ -42,6 +42,11 @@ if [ ! -d "$SOURCE_APP" ]; then
     echo "Run 'npm run build:app' (or 'bash scripts/bundle.sh release') first."
     exit 1
 fi
+SOURCE_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$SOURCE_APP/Contents/Info.plist" 2>/dev/null || echo "")
+if [ "$SOURCE_ID" != "$IDENTIFIER" ]; then
+    echo "ERROR: $SOURCE_APP has bundle id '$SOURCE_ID', expected '$IDENTIFIER' (release bundle only)."
+    exit 1
+fi
 
 # Clean build dir and stale .pkg files
 rm -rf "$BUILD_DIR"

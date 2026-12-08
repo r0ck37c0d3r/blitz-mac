@@ -2,8 +2,9 @@ import AppKit
 import Foundation
 
 /// Handles checking for updates, downloading, and installing them.
-/// Mirrors the Tauri updater approach: fetch latest.json, download .app.zip,
-/// replace /Applications/Blitz.app via osascript, relaunch.
+/// Reads the latest GitHub release of `BlitzBuild.updateRepository`, downloads its
+/// .app.zip (or .pkg), replaces /Applications/Blitz.app via osascript, relaunches.
+/// Only the release bundle (`BlitzBuild.isRelease`) ever checks or installs.
 @MainActor
 @Observable
 final class AutoUpdateManager {
@@ -36,8 +37,13 @@ final class AutoUpdateManager {
     private var downloadURL: String?
     private var downloadFilename: String?
 
-    private static let releasesURL = "https://api.github.com/repos/blitzdotdev/blitz-mac/releases/latest"
-    //private static let releasesURL = "https://api.github.com/repos/pythonlearner1025/blitz-mac-preflight/releases/latest"
+    private static let releasesURL = "https://api.github.com/repos/\(BlitzBuild.updateRepository)/releases/latest"
+    private static let changelogURL = "https://raw.githubusercontent.com/\(BlitzBuild.updateRepository)/master/CHANGELOG.md"
+    /// Release assets must be served from this repository's release downloads.
+    nonisolated private static let downloadPathPrefix = "/\(BlitzBuild.updateRepository)/releases/download/"
+
+    /// False for dev builds and `swift run`; those never check for or install updates.
+    var isSupported: Bool { BlitzBuild.isRelease }
 
     /// Current app version from Info.plist (falls back to "0.0.0" in dev builds).
     var currentVersion: String {
@@ -47,38 +53,37 @@ final class AutoUpdateManager {
     // MARK: - Check
 
     func checkForUpdate() async {
+        guard isSupported else {
+            state = .idle
+            return
+        }
         state = .checking
-
-        // TODO - remove before release: DEBUG use local zip instead of fetching from GitHub
-        // let debugLocalZip = "SET_TO_YOUR_LOCAL_PATH/Blitz.app.zip"
-        // latestVersion = "1.0.30"
-        // downloadURL = "file://\(debugLocalZip)"
-        // downloadFilename = "Blitz.app.zip"
-        // state = .available(version: "1.0.30", releaseNotes: "Debug test update")
-        // return
-        // END DEBUG
 
         do {
             var request = URLRequest(url: URL(string: Self.releasesURL)!)
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
 
-            let (data, _) = try await URLSession.shared.data(for: request)
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 404 {
+                // The repository has no published release yet.
+                print("[AutoUpdate] No release published in \(BlitzBuild.updateRepository)")
+                state = .upToDate
+                return
+            }
+            guard status == 200,
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let tagName = json["tag_name"] as? String,
                   let assets = json["assets"] as? [[String: Any]] else {
+                print("[AutoUpdate] Check returned HTTP \(status) without a usable release")
                 state = .idle
                 return
             }
 
             let remoteVersion = tagName.replacingOccurrences(of: "v", with: "")
 
-            // Prefer .app.zip for auto-updates (no admin password prompt);
-            // fall back to .pkg if zip isn't available
-            let zipAsset = assets.first { ($0["name"] as? String)?.hasSuffix(".app.zip") == true }
-            let pkgAsset = assets.first { ($0["name"] as? String)?.hasSuffix(".pkg") == true }
-            guard let asset = zipAsset ?? pkgAsset,
-                  let downloadUrl = asset["browser_download_url"] as? String,
-                  let filename = asset["name"] as? String else {
+            guard let (downloadUrl, filename) = Self.selectAsset(from: assets) else {
+                print("[AutoUpdate] Release \(tagName) has no installable asset for this Mac")
                 state = .idle
                 return
             }
@@ -102,10 +107,36 @@ final class AutoUpdateManager {
         }
     }
 
+    /// Picks the asset for this CPU: `Blitz.app.zip` (arm64, no admin prompt) or the
+    /// `.pkg` on Apple silicon, `*-x86_64.app.zip` on Intel. The download URL must
+    /// point at this repository's release downloads on github.com.
+    nonisolated static func selectAsset(from assets: [[String: Any]]) -> (url: String, filename: String)? {
+        let candidates: [(url: String, filename: String)] = assets.compactMap { asset in
+            guard let name = asset["name"] as? String,
+                  let urlString = asset["browser_download_url"] as? String,
+                  isTrustedDownloadURL(urlString),
+                  !name.contains("/"), !name.hasPrefix(".") else { return nil }
+            return (urlString, name)
+        }
+        #if arch(x86_64)
+        return candidates.first { $0.filename.hasSuffix("-x86_64.app.zip") }
+        #else
+        return candidates.first { $0.filename == "Blitz.app.zip" }
+            ?? candidates.first { $0.filename.hasSuffix(".pkg") }
+        #endif
+    }
+
+    nonisolated static func isTrustedDownloadURL(_ urlString: String) -> Bool {
+        guard let components = URLComponents(string: urlString) else { return false }
+        return components.scheme == "https"
+            && components.host == "github.com"
+            && components.path.hasPrefix(downloadPathPrefix)
+    }
+
     // MARK: - Download & Install
 
     func performUpdate() async {
-        guard let url = downloadURL, let filename = downloadFilename else { return }
+        guard isSupported, let url = downloadURL, let filename = downloadFilename else { return }
 
         state = .downloading(percent: -1)
 
@@ -135,7 +166,11 @@ final class AutoUpdateManager {
         try? FileManager.default.removeItem(at: destination)
 
         let request = URLRequest(url: URL(string: url)!)
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            throw UpdateError(message: "Download failed (HTTP \(status))")
+        }
 
         try data.write(to: destination)
         print("[AutoUpdate] Downloaded \(data.count) bytes to \(destination.path)")
@@ -225,9 +260,8 @@ final class AutoUpdateManager {
 
     /// Fetches CHANGELOG.md from the repo and extracts the notes for the given version.
     private static func fetchChangelogNotes(for version: String) async -> String {
-        let rawURL = "https://raw.githubusercontent.com/blitzdotdev/blitz-mac/master/CHANGELOG.md"
         do {
-            let (data, _) = try await URLSession.shared.data(for: URLRequest(url: URL(string: rawURL)!))
+            let (data, _) = try await URLSession.shared.data(for: URLRequest(url: URL(string: changelogURL)!))
             guard let content = String(data: data, encoding: .utf8) else { return "" }
             return parseChangelog(content, version: version)
         } catch {
@@ -294,7 +328,7 @@ final class AutoUpdateManager {
         APP_SRC=$(find \\"$UNZIP_DIR\\" -maxdepth 1 -name '*.app' -type d | head -1); \
         if [ -z \\"$APP_SRC\\" ]; then echo 'Update failed: extracted app not found' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
         BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \\"$APP_SRC/Contents/Info.plist\\" 2>> \\"$UPDATE_LOG\\" || true); \
-        if [ \\"$BUNDLE_ID\\" != 'com.blitz.macos' ]; then echo 'Update failed: unexpected bundle identifier' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
+        if [ \\"$BUNDLE_ID\\" != '\(BlitzBuild.releaseBundleIdentifier)' ]; then echo 'Update failed: unexpected bundle identifier' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
         if [ ! -x \\"$APP_SRC/Contents/MacOS/Blitz\\" ]; then echo 'Update failed: app executable missing' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
         rm -rf /Applications/Blitz.app; \
         mv \\"$APP_SRC\\" /Applications/Blitz.app; \

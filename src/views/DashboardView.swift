@@ -3,8 +3,6 @@ import SwiftUI
 struct DashboardView: View {
     @Bindable var appState: AppState
     @State private var dashboardSummary = DashboardSummaryStore.shared
-    @State private var appWallRefreshRevision = 0
-    @State private var isRefreshingAllApps = false
 
     private var projects: [Project] { appState.projectManager.projects }
 
@@ -26,7 +24,6 @@ struct DashboardView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Sub-tab navbar
             topNavbar
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -34,8 +31,7 @@ struct DashboardView: View {
 
             Divider()
 
-            // Sub-tab content
-            subTabContent
+            myAppsContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -43,42 +39,19 @@ struct DashboardView: View {
     // MARK: - Top Navbar
 
     private var topNavbar: some View {
-        HStack(spacing: 2) {
-            ForEach(DashboardSubTab.allCases) { tab in
-                Button {
-                    appState.activeDashboardSubTab = tab
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: tab.systemImage)
-                            .font(.system(size: 11))
-                        Text(tab.label)
-                            .font(.system(size: 12, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(
-                        appState.activeDashboardSubTab == tab
-                            ? Color.accentColor.opacity(0.12)
-                            : Color.clear
-                    )
-                    .foregroundStyle(
-                        appState.activeDashboardSubTab == tab
-                            ? Color.accentColor
-                            : Color.secondary
-                    )
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(.plain)
-            }
+        HStack(spacing: 4) {
+            Image(systemName: "folder")
+                .font(.system(size: 11))
+            Text("My Apps")
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
 
             Spacer()
 
             Button {
-                forceRefreshCurrentSubTab()
+                Task { await hydrateSummary(force: true) }
             } label: {
-                if isRefreshingCurrentSubTab {
+                if isRefreshing {
                     ProgressView()
                         .controlSize(.small)
                 } else {
@@ -87,28 +60,13 @@ struct DashboardView: View {
                 }
             }
             .buttonStyle(.borderless)
-            .disabled(isRefreshingCurrentSubTab)
-            .help(refreshButtonHelpText)
+            .disabled(isRefreshing)
+            .help("Force refresh My Apps")
         }
+        .foregroundStyle(.secondary)
     }
 
-    // MARK: - Sub-tab Content
-
-    @ViewBuilder
-    private var subTabContent: some View {
-        switch appState.activeDashboardSubTab {
-        case .myApps:
-            myAppsContent
-        case .allApps:
-            AllAppsView(
-                appState: appState,
-                refreshRevision: appWallRefreshRevision,
-                onRefreshStateChange: { isRefreshing in
-                    isRefreshingAllApps = isRefreshing
-                }
-            )
-        }
-    }
+    // MARK: - Content
 
     private var appRows: [DashboardAppRow] { dashboardSummary.rows(linking: projects) }
     private var showsBlockingSummarySpinner: Bool {
@@ -117,21 +75,8 @@ struct DashboardView: View {
     private var summaryLoadingStatusText: String {
         dashboardSummary.loadingSummaryStatusText ?? "Loading apps…"
     }
-    private var isRefreshingCurrentSubTab: Bool {
-        switch appState.activeDashboardSubTab {
-        case .myApps:
-            return dashboardSummary.isLoading(for: summaryHydrationKey)
-        case .allApps:
-            return isRefreshingAllApps
-        }
-    }
-    private var refreshButtonHelpText: String {
-        switch appState.activeDashboardSubTab {
-        case .myApps:
-            return "Force refresh My Apps"
-        case .allApps:
-            return "Refresh All Apps"
-        }
+    private var isRefreshing: Bool {
+        dashboardSummary.isLoading(for: summaryHydrationKey)
     }
 
     private var myAppsContent: some View {
@@ -390,17 +335,6 @@ struct DashboardView: View {
             projects: appState.projectManager.projects,
             force: force
         )
-    }
-
-    private func forceRefreshCurrentSubTab() {
-        switch appState.activeDashboardSubTab {
-        case .myApps:
-            Task {
-                await hydrateSummary(force: true)
-            }
-        case .allApps:
-            appWallRefreshRevision += 1
-        }
     }
 
     // MARK: - Helpers

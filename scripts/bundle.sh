@@ -4,7 +4,16 @@
 set -e
 
 CONFIG="${1:-release}"
-APP_NAME="Blitz"
+# The executable stays "Blitz" in both builds; only the bundle name and id differ,
+# so macOS treats the dev build as a separate app (own TCC grants, defaults, Dock entry).
+EXECUTABLE_NAME="Blitz"
+if [ "$CONFIG" = "debug" ]; then
+    APP_NAME="Blitz Dev"
+    BUNDLE_ID="com.blitz.macos.dev"
+else
+    APP_NAME="Blitz"
+    BUNDLE_ID="com.blitz.macos"
+fi
 BUNDLE_DIR=".build/${APP_NAME}.app"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -25,14 +34,6 @@ for license_file in "${LICENSE_FILES[@]}"; do
     fi
 done
 
-xml_escape() {
-    local value="$1"
-    value="${value//&/&amp;}"
-    value="${value//</&lt;}"
-    value="${value//>/&gt;}"
-    printf '%s' "$value"
-}
-
 if [ "$CONFIG" = "debug" ] && [ "$TIMESTAMP_MODE" = "auto" ]; then
     TIMESTAMP_MODE="none"
 fi
@@ -43,43 +44,29 @@ if [ -z "$SIGNING_IDENTITY" ] && [ "$REQUIRE_SIGNED_RELEASE" = "1" ]; then
 fi
 
 if [ -z "$SIGNING_IDENTITY" ]; then
-    echo "WARNING: APPLE_SIGNING_IDENTITY not set, falling back to ad-hoc signing."
-    echo "         TCC will require re-approval on every rebuild."
     SIGNING_IDENTITY="-"
-fi
-
-APP_WALL_PLIST_KEYS=""
-if [ "$CONFIG" != "debug" ]; then
-    if [ -n "${APPWALL_INGEST_TOKEN:-}" ]; then
-        APP_WALL_TOKEN_ESCAPED="$(xml_escape "$APPWALL_INGEST_TOKEN")"
-        echo "Embedding App Wall ingest token for this build."
-        APP_WALL_PLIST_KEYS="
-    <key>BlitzAppWallToken</key>
-    <string>$APP_WALL_TOKEN_ESCAPED</string>"
-    else
-        echo "App Wall sync disabled for this build: no APPWALL_INGEST_TOKEN provided."
-    fi
+    SIGNATURE_SUMMARY="Signature: ad-hoc (APPLE_SIGNING_IDENTITY not set); macOS may ask again for Screen Recording after each rebuild."
 else
-    echo "App Wall sync disabled for this build: debug builds do not embed App Wall ingest config."
+    SIGNATURE_SUMMARY="Signature: certificate from APPLE_SIGNING_IDENTITY; Screen Recording approval persists across rebuilds."
 fi
 
 # Read version from package.json
 VERSION=$(node -e "const p=JSON.parse(require('fs').readFileSync('$ROOT_DIR/package.json','utf8')); process.stdout.write(p.version)" 2>/dev/null \
   || grep '"version"' "$ROOT_DIR/package.json" | head -1 | sed 's/.*: *"\(.*\)".*/\1/')
-echo "Building $APP_NAME.app v$VERSION ($CONFIG)..."
+echo "Building $APP_NAME.app ($BUNDLE_ID) v$VERSION ($CONFIG)..."
 
 # Build
 swift build -c "$CONFIG" --product Blitz
 swift build -c "$CONFIG" --product blitz-macos-mcp
 
 # Create .app structure
-rm -rf "$BUNDLE_DIR"
+rm -rf "${BUNDLE_DIR:?}"
 mkdir -p "$BUNDLE_DIR/Contents/MacOS"
 mkdir -p "$BUNDLE_DIR/Contents/Resources"
 mkdir -p "$BUNDLE_DIR/Contents/Helpers"
 
 # Copy binary
-cp ".build/${CONFIG}/${APP_NAME}" "$BUNDLE_DIR/Contents/MacOS/${APP_NAME}"
+cp ".build/${CONFIG}/${EXECUTABLE_NAME}" "$BUNDLE_DIR/Contents/MacOS/${EXECUTABLE_NAME}"
 
 # Copy the standalone MCP helper that Codex launches directly over stdio.
 HELPER_BINARY=".build/${CONFIG}/blitz-macos-mcp"
@@ -154,15 +141,15 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key>
-    <string>Blitz</string>
+    <string>$EXECUTABLE_NAME</string>
     <key>CFBundleIdentifier</key>
-    <string>com.blitz.macos</string>
+    <string>$BUNDLE_ID</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleName</key>
-    <string>Blitz</string>
+    <string>$APP_NAME</string>
     <key>CFBundleDisplayName</key>
-    <string>Blitz</string>
+    <string>$APP_NAME</string>
     <key>CFBundleVersion</key>
     <string>$VERSION</string>
     <key>CFBundleShortVersionString</key>
@@ -183,7 +170,6 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST
     <string>Blitz needs screen recording access to capture the iOS Simulator display.</string>
     <key>NSCameraUsageDescription</key>
     <string>Blitz needs camera access to capture physical iOS device screens via USB.</string>
-$APP_WALL_PLIST_KEYS
 </dict>
 </plist>
 PLIST
@@ -246,6 +232,6 @@ else
 fi
 
 echo ""
-echo "Built: $BUNDLE_DIR (v$VERSION)"
-echo "Signed with: $SIGNING_IDENTITY"
-echo "Launch with: open $BUNDLE_DIR"
+echo "Built: $BUNDLE_DIR ($BUNDLE_ID, v$VERSION)"
+echo "$SIGNATURE_SUMMARY"
+echo "Launch with: open \"$BUNDLE_DIR\""

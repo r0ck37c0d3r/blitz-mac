@@ -88,7 +88,7 @@ Use teeny cli (run `teeny docs` first to learn about teenybase) to add a backend
 
 ```bash
 # Clone
-git clone https://github.com/blitzdotdev/blitz-mac.git
+git clone https://github.com/r0ck37c0d3r/blitz-mac.git
 cd blitz-mac
 
 # Debug build
@@ -102,7 +102,12 @@ bash scripts/bundle.sh release
 
 # The app is at .build/Blitz.app
 open .build/Blitz.app
+
+# Dev bundle: .build/Blitz Dev.app (com.blitz.macos.dev), never auto-updates
+bash scripts/bundle.sh debug
 ```
+
+`Blitz Dev.app` is a separate app to macOS (own Screen Recording grant, own defaults), but it shares `~/.blitz` and the MCP socket with `Blitz.app`, so run only one of them at a time. Without `APPLE_SIGNING_IDENTITY` the bundle is ad-hoc signed and macOS may ask for Screen Recording again after each rebuild; the script prints which signature it used.
 
 For signed builds, copy `.env.example` to `.env` and fill in your Apple Developer credentials, then run:
 
@@ -136,8 +141,7 @@ All release binaries are built by the public [GitHub Actions workflow](.github/w
 ## Security and privacy
 
 - **No telemetry.** This build sends no analytics or usage data, and runs the `asc` CLI with its usage telemetry off (`DO_NOT_TRACK=1`).
-- **App Wall sync is opt-in.** If you enable App Wall sync, Blitz sends the selected apps' public store listing metadata and submission history to the App Wall backend. Reviewer feedback is only sent when `Share reviewer feedback` is enabled.
-- **Network requests depend on the features you use.** Blitz talks to Apple's App Store Connect API, GitHub's releases API for update checks, GitHub release downloads on first launch for one pinned, checksum-verified `asc` CLI binary (again when the pin moves), the npm registry during install/update to refresh `@blitzdev/iphone-mcp`, and the App Wall backend when App Wall sync is enabled.
+- **Network requests depend on the features you use.** Blitz talks to Apple's App Store Connect API, GitHub's releases API for update checks (release builds only, against `r0ck37c0d3r/blitz-mac`), GitHub release downloads on first launch for one pinned, checksum-verified `asc` CLI binary (again when the pin moves), and the npm registry during install/update to refresh `@blitzdev/iphone-mcp`.
 - **MCP server is local-only.** The built-in MCP server listens on a Unix socket (`/tmp/blitz-mcp-<uid>.sock`), not on a network port.
 - **Credential files are owner-only.** Files holding App Store Connect keys or web sessions (`~/.blitz/asc-credentials.json`, `~/.blitz/asc-agent/`, signing keys in `~/.blitz/signing/`) are written as mode 0600 in 0700 folders; older files are tightened at launch.
 - **No access to sensitive data.** The app does not access your contacts, photos, location, or any personal data. Screen capture is limited to the iOS Simulator window.

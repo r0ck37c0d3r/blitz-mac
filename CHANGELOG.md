@@ -25,7 +25,6 @@ Bug fixes
 - Improved imported project metadata/icon hydration and local blitz-iphone MCP command resolution
 
 ## 1.0.31
-- New App Wall showing average review time, rejection ratio, and # rejects until success
 - Version-aware ASC release workflow with create/update flow and unified version picker
 - Better ASC diagnostics, fetch resilience, and project switching reliability
 - Dashboard and app grid polish, plus improved launch logging

@@ -121,7 +121,6 @@ jobs:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
-          APPWALL_INGEST_TOKEN: ${{ secrets.APPWALL_INGEST_TOKEN }}
         run: |
           [ -n "$APPLE_CERTIFICATE_BASE64" ] || { echo "Missing APPLE_CERTIFICATE_BASE64"; exit 1; }
           [ -n "$APPLE_CERTIFICATE_PASSWORD" ] || { echo "Missing APPLE_CERTIFICATE_PASSWORD"; exit 1; }
@@ -130,13 +129,11 @@ jobs:
           [ -n "$APPLE_API_KEY" ] || { echo "Missing APPLE_API_KEY"; exit 1; }
           [ -n "$APPLE_API_ISSUER" ] || { echo "Missing APPLE_API_ISSUER"; exit 1; }
           [ -n "$APPLE_API_KEY_BASE64" ] || { echo "Missing APPLE_API_KEY_BASE64"; exit 1; }
-          [ -n "$APPWALL_INGEST_TOKEN" ] || { echo "Missing APPWALL_INGEST_TOKEN"; exit 1; }
 
       - name: Build release .app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           BLITZ_REQUIRE_SIGNED_RELEASE: "1"
-          APPWALL_INGEST_TOKEN: ${{ secrets.APPWALL_INGEST_TOKEN }}
         run: |
           swift build -c release
           bash scripts/bundle.sh release
@@ -300,18 +297,15 @@ jobs:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPWALL_INGEST_TOKEN: ${{ secrets.APPWALL_INGEST_TOKEN }}
         run: |
           [ -n "$APPLE_CERTIFICATE_BASE64" ] || { echo "Missing APPLE_CERTIFICATE_BASE64"; exit 1; }
           [ -n "$APPLE_CERTIFICATE_PASSWORD" ] || { echo "Missing APPLE_CERTIFICATE_PASSWORD"; exit 1; }
           [ -n "$APPLE_SIGNING_IDENTITY" ] || { echo "Missing APPLE_SIGNING_IDENTITY"; exit 1; }
-          [ -n "$APPWALL_INGEST_TOKEN" ] || { echo "Missing APPWALL_INGEST_TOKEN"; exit 1; }
 
       - name: Build x86_64 .app artifact
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           BLITZ_REQUIRE_SIGNED_RELEASE: "1"
-          APPWALL_INGEST_TOKEN: ${{ secrets.APPWALL_INGEST_TOKEN }}
         run: |
           swift build -c release
           bash scripts/bundle.sh release

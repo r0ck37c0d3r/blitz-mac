@@ -163,6 +163,17 @@ struct UpdateSettingsRow: View {
     @State private var showUpdateSheet = false
 
     var body: some View {
+        if !autoUpdate.isSupported {
+            Text("Updates are off in development builds.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        } else {
+            statusRow
+        }
+    }
+
+    @ViewBuilder
+    private var statusRow: some View {
         switch autoUpdate.state {
         case .idle:
             Button("Check for Updates") {

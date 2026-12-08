@@ -6,7 +6,6 @@ final class BlitzAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         LogClear()
         Log("launch_log=\(BlitzPaths.launchLogFile.path)")
-        AppWallService.logConfigurationStatus()
         AppRelaunchService.shared.clearPendingRestart()
         if let fileMenu = NSApp.mainMenu?.item(withTitle: "File") {
             fileMenu.title = "Project"
