@@ -33,12 +33,6 @@ struct ShellIntegrationService {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
         blitzRoot: URL = BlitzPaths.root,
         fileManager: FileManager = .default,
-        bundledASCDPathProvider: @escaping () -> String? = {
-            ASCAuthBridge.resolveBundledASCDPath(
-                fileManager: .default,
-                environment: ProcessInfo.processInfo.environment
-            )
-        },
         loginShellPathProvider: @escaping () -> String? = {
             ShellIntegrationService.defaultLoginShellPath()
         }
@@ -46,11 +40,7 @@ struct ShellIntegrationService {
         self.homeDirectory = homeDirectory
         self.blitzRoot = blitzRoot
         self.fileManager = fileManager
-        self.authBridge = ASCAuthBridge(
-            blitzRoot: blitzRoot,
-            fileManager: fileManager,
-            bundledASCDPathProvider: bundledASCDPathProvider
-        )
+        self.authBridge = ASCAuthBridge(blitzRoot: blitzRoot, fileManager: fileManager)
         self.loginShellPathProvider = loginShellPathProvider
     }
 

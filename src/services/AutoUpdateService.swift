@@ -295,7 +295,7 @@ final class AutoUpdateManager {
         if [ -z \\"$APP_SRC\\" ]; then echo 'Update failed: extracted app not found' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
         BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \\"$APP_SRC/Contents/Info.plist\\" 2>> \\"$UPDATE_LOG\\" || true); \
         if [ \\"$BUNDLE_ID\\" != 'com.blitz.macos' ]; then echo 'Update failed: unexpected bundle identifier' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
-        if [ ! -x \\"$APP_SRC/Contents/Helpers/ascd\\" ]; then echo 'Update failed: bundled ascd helper missing' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
+        if [ ! -x \\"$APP_SRC/Contents/MacOS/Blitz\\" ]; then echo 'Update failed: app executable missing' >> \\"$UPDATE_LOG\\"; exit 1; fi; \
         rm -rf /Applications/Blitz.app; \
         mv \\"$APP_SRC\\" /Applications/Blitz.app; \
         POSTINSTALL='/Applications/Blitz.app/Contents/Resources/pkg-scripts/postinstall'; \

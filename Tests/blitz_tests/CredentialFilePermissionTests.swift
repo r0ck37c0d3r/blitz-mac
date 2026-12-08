@@ -30,7 +30,7 @@ private let testCredentials = ASCCredentials(
 
     try testCredentials.save(blitzRoot: root)
 
-    let bridge = ASCAuthBridge(blitzRoot: root, bundledASCDPathProvider: { nil })
+    let bridge = ASCAuthBridge(blitzRoot: root)
     #expect(try mode(root) == 0o700)
     #expect(try mode(ASCCredentials.credentialsURL(blitzRoot: root)) == 0o600)
     #expect(try mode(bridge.bridgeDirectory) == 0o700)
@@ -77,7 +77,7 @@ private let testCredentials = ASCCredentials(
     let home = try makeTempHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let root = home.appendingPathComponent(".blitz", isDirectory: true)
-    let bridge = ASCAuthBridge(blitzRoot: root, bundledASCDPathProvider: { nil })
+    let bridge = ASCAuthBridge(blitzRoot: root)
     let fm = FileManager.default
     try fm.createDirectory(at: bridge.bridgeDirectory, withIntermediateDirectories: true)
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bridge.bridgeDirectory.path)
@@ -104,8 +104,7 @@ private let testCredentials = ASCCredentials(
     let home = try makeTempHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let bridge = ASCAuthBridge(
-        blitzRoot: home.appendingPathComponent(".blitz", isDirectory: true),
-        bundledASCDPathProvider: { nil }
+        blitzRoot: home.appendingPathComponent(".blitz", isDirectory: true)
     )
 
     try bridge.syncWebSession(Data(#"{"version":1}"#.utf8))

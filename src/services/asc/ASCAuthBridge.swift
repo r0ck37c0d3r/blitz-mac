@@ -2,25 +2,13 @@ import Foundation
 
 struct ASCAuthBridge {
     static let managedProfileName = "BlitzKey"
-    private static let cliSubprocessModeArg = "__ascd_run_cli__"
 
     let blitzRoot: URL
     let fileManager: FileManager
-    private let bundledASCDPathProvider: () -> String?
 
-    init(
-        blitzRoot: URL = BlitzPaths.root,
-        fileManager: FileManager = .default,
-        bundledASCDPathProvider: @escaping () -> String? = {
-            ASCAuthBridge.resolveBundledASCDPath(
-                fileManager: .default,
-                environment: ProcessInfo.processInfo.environment
-            )
-        }
-    ) {
+    init(blitzRoot: URL = BlitzPaths.root, fileManager: FileManager = .default) {
         self.blitzRoot = blitzRoot
         self.fileManager = fileManager
-        self.bundledASCDPathProvider = bundledASCDPathProvider
     }
 
     var bridgeDirectory: URL {
@@ -45,10 +33,6 @@ struct ASCAuthBridge {
 
     var ascWrapperURL: URL {
         binDirectory.appendingPathComponent("asc")
-    }
-
-    var ascdShimURL: URL {
-        binDirectory.appendingPathComponent("ascd")
     }
 
     func environmentOverrides(
@@ -124,11 +108,11 @@ struct ASCAuthBridge {
         try? fileManager.removeItem(at: privateKeyURL)
     }
 
+    /// Writes the `~/.blitz/bin/asc` shim. Also deletes `~/.blitz/bin/ascd`,
+    /// the helper binary that builds before the native API client copied there.
     func installCLIShims() throws {
-        let bundledASCDPath = bundledASCDPathProvider()?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
         try ensureBinDirectory()
-        try installASCDShim(from: bundledASCDPath)
+        try? fileManager.removeItem(at: binDirectory.appendingPathComponent("ascd"))
         try ensureCLIWrapper()
     }
 
@@ -177,46 +161,35 @@ struct ASCAuthBridge {
         try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binDirectory.path)
     }
 
-    private func installASCDShim(from bundledASCDPath: String?) throws {
-        guard let bundledASCDPath,
-              !bundledASCDPath.isEmpty,
-              fileManager.isExecutableFile(atPath: bundledASCDPath) else {
-            guard fileManager.isExecutableFile(atPath: ascdShimURL.path) else {
-                throw NSError(
-                    domain: "ASCAuthBridge",
-                    code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "Bundled ascd helper is unavailable."]
-                )
-            }
-            return
-        }
-
-        let tempURL = binDirectory.appendingPathComponent("ascd.tmp.\(UUID().uuidString)")
-        try? fileManager.removeItem(at: tempURL)
-        try fileManager.copyItem(at: URL(fileURLWithPath: bundledASCDPath), to: tempURL)
-        try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempURL.path)
-        try? fileManager.removeItem(at: ascdShimURL)
-        try fileManager.moveItem(at: tempURL, to: ascdShimURL)
-        try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ascdShimURL.path)
-    }
-
     private func ensureCLIWrapper() throws {
         let script = wrapperScript()
         try script.write(to: ascWrapperURL, atomically: true, encoding: .utf8)
         try? fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ascWrapperURL.path)
     }
 
-    private func wrapperScript() -> String {
+    /// Runs the same `asc` that `ASCCLI.resolveExecutable` picks, with the
+    /// same defaults for `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN`.
+    func wrapperScript() -> String {
+        let paths = ASCCLI.candidates(blitzRoot: blitzRoot)
+        let candidates = paths.map(shellQuote).joined(separator: " ")
+        let missing = shellQuote(
+            "asc: the App Store Connect CLI is not installed. Looked in: \(paths.joined(separator: ", "))"
+        )
         return """
         #!/bin/sh
         set -eu
 
-        SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-        ASCD_PATH="${SELF_DIR}/ascd"
+        ASC_BIN=""
+        for candidate in \(candidates); do
+            if [ -x "$candidate" ]; then
+                ASC_BIN="$candidate"
+                break
+            fi
+        done
 
-        if [ ! -x "${ASCD_PATH}" ]; then
-            echo "asc: Blitz helper not found at ${ASCD_PATH}. Start Blitz first." >&2
-            exit 1
+        if [ -z "$ASC_BIN" ]; then
+            echo \(missing) >&2
+            exit 127
         fi
 
         if [ -z "${ASC_CONFIG_PATH:-}" ]; then
@@ -227,7 +200,7 @@ struct ASCAuthBridge {
             export ASC_BYPASS_KEYCHAIN='1'
         fi
 
-        exec "${ASCD_PATH}" \(Self.cliSubprocessModeArg) "$@"
+        exec "$ASC_BIN" "$@"
         """
     }
 
@@ -246,47 +219,6 @@ struct ASCAuthBridge {
 
     private func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    static func resolveBundledASCDPath(
-        fileManager: FileManager,
-        environment: [String: String]
-    ) -> String? {
-        var candidates: [String] = []
-        var seen = Set<String>()
-
-        func appendCandidate(_ rawValue: String?) {
-            guard let rawValue else { return }
-            let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-
-            let expanded = NSString(string: trimmed).expandingTildeInPath
-            let normalized: String
-            if expanded.hasPrefix("/") {
-                normalized = URL(fileURLWithPath: expanded).standardizedFileURL.path
-            } else {
-                normalized = expanded
-            }
-
-            guard !normalized.isEmpty, seen.insert(normalized).inserted else { return }
-            candidates.append(normalized)
-        }
-
-        appendCandidate(environment["BLITZ_ASCD_PATH"])
-        appendCandidate(Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/ascd").path)
-        appendCandidate(
-            Bundle.main.executableURL?
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("Helpers/ascd").path
-        )
-        appendCandidate(
-            Bundle.main.privateFrameworksURL?
-                .deletingLastPathComponent()
-                .appendingPathComponent("Helpers/ascd").path
-        )
-
-        return candidates.first(where: { fileManager.isExecutableFile(atPath: $0) })
     }
 }
 

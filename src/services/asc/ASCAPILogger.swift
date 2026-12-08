@@ -1,7 +1,7 @@
 import Foundation
 
-actor ASCDaemonLogger {
-    static let shared = ASCDaemonLogger()
+actor ASCAPILogger {
+    static let shared = ASCAPILogger()
 
     private let formatter: ISO8601DateFormatter
 
@@ -25,6 +25,6 @@ actor ASCDaemonLogger {
 
     private func write(level: String, message: String) async {
         let timestamp = formatter.string(from: Date())
-        BlitzLaunchLog.append("[\(timestamp)] [ASCD] [\(level)] \(message)\n")
+        BlitzLaunchLog.append("[\(timestamp)] [ASC-API] [\(level)] \(message)\n")
     }
 }

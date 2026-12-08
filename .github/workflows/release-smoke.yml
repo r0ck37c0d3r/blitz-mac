@@ -28,13 +28,6 @@ jobs:
       APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: deps/App-Store-Connect-CLI-helper/go.mod
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -154,13 +147,6 @@ jobs:
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: deps/App-Store-Connect-CLI-helper/go.mod
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

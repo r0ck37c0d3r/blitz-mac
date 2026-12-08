@@ -50,7 +50,7 @@ https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
 | **TestFlight**             | Add testers, manage builds                                                                                       |
 | **iOS Simulator**          | Boot/shutdown, touch/swipe, live screen capture                                                                  |
 | **MCP server (~35 tools)** | Claude Code, Codex, Cursor, or any MCP client drives the full workflow                                           |
-| **`asc` CLI (bundled)**    | Scriptable CLI for edge-case ASC operations: a Blitz fork of [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI) based on release 1.0.1. Auto-installed, shared auth, available in every Blitz agent session. [Details](docs/asc-helper.md) |
+| **`asc` CLI**              | `asc` command in Blitz agent sessions, signed in with the API key you entered in Blitz. Runs the [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI) when it is installed. [Details](docs/asc.md) |
 
 ## Download Blitz
 
@@ -84,15 +84,12 @@ Use teeny cli (run `teeny docs` first to learn about teenybase) to add a backend
 
 ## Build Blitz from source
 
-**Requirements:** macOS 14+ · Xcode 16+ · Node.js 18+ · Go 1.26+
+**Requirements:** macOS 14+ · Xcode 16+ · Node.js 18+
 
 ```bash
 # Clone
 git clone https://github.com/blitzdotdev/blitz-mac.git
 cd blitz-mac
-
-# Fetch the pinned App Store Connect helper fork
-git submodule update --init --recursive
 
 # Debug build
 swift build
@@ -113,7 +110,7 @@ For signed builds, copy `.env.example` to `.env` and fill in your Apple Develope
 bash scripts/bundle.sh release
 ```
 
-The bundled `ascd` helper (the `asc` command) is built from the pinned submodule at `deps/App-Store-Connect-CLI-helper`, a fork of [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI) by Rudrank Riyam that adds a long-lived helper mode for Blitz. `bundle.sh` stamps the upstream base release recorded in `deps/asc-helper-upstream.txt` into `asc --version`. To build from another source, set `BLITZ_ASCD_SOURCE_DIR`, or point `BLITZ_ASCD_PATH` at a prebuilt compatible helper binary. See [docs/asc-helper.md](docs/asc-helper.md) for what the fork changes, how it interacts with an `asc` you install yourself, and how to move the pin.
+Blitz calls the App Store Connect API directly from Swift; see [docs/asc.md](docs/asc.md).
 
 ## Verify a release binary
 

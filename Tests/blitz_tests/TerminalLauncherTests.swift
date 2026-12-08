@@ -38,7 +38,7 @@ private func makeTempBlitzRoot() throws -> (dir: URL, bridge: ASCAuthBridge) {
         at: root.appendingPathComponent("projects/my 'project'"),
         withIntermediateDirectories: true
     )
-    return (dir, ASCAuthBridge(blitzRoot: root, bundledASCDPathProvider: { nil }))
+    return (dir, ASCAuthBridge(blitzRoot: root))
 }
 
 private func shellQuoted(_ value: String) -> String {

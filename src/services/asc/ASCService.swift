@@ -1,19 +1,12 @@
 import Foundation
 
 final class AppStoreConnectService {
-    private let client: ASCDaemonClient
+    private let client: ASCAPIClient
     private let session = URLSession.shared
     private let updateLogger = ASCUpdateLogger.shared
 
-    init(credentials: ASCCredentials) {
-        self.client = ASCDaemonClient(credentials: credentials)
-    }
-
-    func cliExec(
-        args: [String],
-        responseTimeoutSeconds: TimeInterval? = nil
-    ) async throws -> (exitCode: Int, stdout: String, stderr: String) {
-        try await client.cliExec(args: args, responseTimeoutSeconds: responseTimeoutSeconds)
+    init(credentials: ASCCredentials, transport: ASCHTTPTransport = URLSession.shared) {
+        self.client = ASCAPIClient(credentials: credentials, transport: transport)
     }
 
     // MARK: - HTTP
@@ -25,7 +18,7 @@ final class AppStoreConnectService {
         queryItems: [URLQueryItem] = [],
         headers: [String: String],
         body: Data? = nil
-    ) async throws -> ASCDaemonClient.HTTPResponse {
+    ) async throws -> ASCAPIClient.HTTPResponse {
         let resolvedPath = try resolvedPath(path, queryItems: queryItems)
         let requestId = UUID().uuidString
         await updateLogger.request(id: requestId, method: method, path: resolvedPath, body: body)

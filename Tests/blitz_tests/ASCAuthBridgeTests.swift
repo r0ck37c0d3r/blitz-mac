@@ -9,19 +9,7 @@ import Testing
     try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? fileManager.removeItem(at: root) }
 
-    let bundledASCD = root.appendingPathComponent("Blitz.app/Contents/Helpers/ascd")
-    try fileManager.createDirectory(
-        at: bundledASCD.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-    )
-    try "#!/bin/sh\nexit 0\n".write(to: bundledASCD, atomically: true, encoding: .utf8)
-    try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bundledASCD.path)
-
-    let bridge = ASCAuthBridge(
-        blitzRoot: root,
-        fileManager: fileManager,
-        bundledASCDPathProvider: { bundledASCD.path }
-    )
+    let bridge = ASCAuthBridge(blitzRoot: root, fileManager: fileManager)
     let credentials = ASCCredentials(
         issuerId: "ISSUER-123",
         keyId: "KEY-123",
@@ -58,13 +46,13 @@ import Testing
     )
     #expect(mergedEnv["PATH"] == "\(bridge.binDirectory.path):/tmp/login-shell/bin:/usr/bin:/bin")
     #expect(FileManager.default.isExecutableFile(atPath: bridge.ascWrapperURL.path))
-    #expect(FileManager.default.isExecutableFile(atPath: bridge.ascdShimURL.path))
 
     let wrapper = try String(contentsOf: bridge.ascWrapperURL, encoding: .utf8)
-    #expect(wrapper.contains("__ascd_run_cli__"))
+    #expect(!wrapper.contains("ascd"))
     #expect(wrapper.contains("ASC_CONFIG_PATH"))
     #expect(wrapper.contains(bridge.configURL.path))
-    #expect(wrapper.contains("${SELF_DIR}/ascd"))
+    #expect(wrapper.contains(bridge.binDirectory.appendingPathComponent("asc-real").path))
+    #expect(wrapper.contains("/opt/homebrew/bin/asc"))
 
     #expect(bridge.agentCommandAssignments(forLaunchPath: managedLaunchPath)
         == ["PATH='\(bridge.binDirectory.path)':\"$PATH\""])

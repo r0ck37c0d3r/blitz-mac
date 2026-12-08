@@ -11,19 +11,10 @@ import Testing
     try fileManager.createDirectory(at: home, withIntermediateDirectories: true)
     defer { try? fileManager.removeItem(at: home) }
 
-    let bundledASCD = home.appendingPathComponent("Blitz.app/Contents/Helpers/ascd")
-    try fileManager.createDirectory(
-        at: bundledASCD.deletingLastPathComponent(),
-        withIntermediateDirectories: true
-    )
-    try "#!/bin/sh\nexit 0\n".write(to: bundledASCD, atomically: true, encoding: .utf8)
-    try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bundledASCD.path)
-
     let shellService = ShellIntegrationService(
         homeDirectory: home,
         blitzRoot: blitzRoot,
         fileManager: fileManager,
-        bundledASCDPathProvider: { bundledASCD.path },
         loginShellPathProvider: { "/bin/zsh" }
     )
 
@@ -37,7 +28,6 @@ import Testing
     let initScript = try String(contentsOf: shellService.initScriptURL, encoding: .utf8)
     #expect(initScript.contains("BLITZ_BIN"))
     #expect(initScript.contains(".blitz/bin"))
-    #expect(FileManager.default.isExecutableFile(atPath: blitzRoot.appendingPathComponent("bin/ascd").path))
     #expect(FileManager.default.isExecutableFile(atPath: blitzRoot.appendingPathComponent("bin/asc").path))
 
     try shellService.sync(enabled: false)

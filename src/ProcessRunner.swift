@@ -21,6 +21,15 @@ struct ProcessRunner: Sendable {
         }
     }
 
+    /// Output of a finished command.
+    struct Captured: Sendable {
+        let exitCode: Int32
+        let stdout: String
+        let stderr: String
+        /// The command ran past its timeout and was terminated.
+        let timedOut: Bool
+    }
+
     /// Run a command and return stdout
     ///
     /// - Note: Pipe reads happen on background threads concurrently with the process
@@ -34,6 +43,33 @@ struct ProcessRunner: Sendable {
         // TODO: timeout is accepted for API compatibility but is not enforced
         timeout: TimeInterval = 30
     ) async throws -> String {
+        let result = try await capture(
+            executable,
+            arguments: arguments,
+            environment: environment,
+            currentDirectory: currentDirectory,
+            timeout: nil
+        )
+        guard result.exitCode == 0 else {
+            throw ProcessError(
+                command: "\(executable) \(arguments.joined(separator: " "))",
+                exitCode: result.exitCode,
+                stderr: result.stderr.isEmpty ? result.stdout : result.stderr
+            )
+        }
+        return result.stdout
+    }
+
+    /// Run a command and return its exit code, stdout and stderr whatever the
+    /// exit code. With a `timeout`, the process is terminated (SIGTERM) once it
+    /// runs longer and the result has `timedOut` set.
+    static func capture(
+        _ executable: String,
+        arguments: [String] = [],
+        environment: [String: String]? = nil,
+        currentDirectory: String? = nil,
+        timeout: TimeInterval?
+    ) async throws -> Captured {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             let stdoutPipe = Pipe()
@@ -100,18 +136,41 @@ struct ProcessRunner: Sendable {
                 return
             }
 
-            // Once all three (stdout read, stderr read, termination) are done, resume
-            group.notify(queue: .global(qos: .userInitiated)) {
-                if process.terminationStatus == 0 {
-                    continuation.resume(returning: stdoutResult)
-                } else {
-                    continuation.resume(throwing: ProcessError(
-                        command: "\(executable) \(arguments.joined(separator: " "))",
-                        exitCode: process.terminationStatus,
-                        stderr: stderrResult.isEmpty ? stdoutResult : stderrResult
-                    ))
+            let timeoutFlag = TimeoutFlag()
+            if let timeout {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                    guard process.isRunning else { return }
+                    timeoutFlag.set()
+                    process.terminate()
                 }
             }
+
+            // Once all three (stdout read, stderr read, termination) are done, resume
+            group.notify(queue: .global(qos: .userInitiated)) {
+                continuation.resume(returning: Captured(
+                    exitCode: process.terminationStatus,
+                    stdout: stdoutResult,
+                    stderr: stderrResult,
+                    timedOut: timeoutFlag.value
+                ))
+            }
+        }
+    }
+
+    private final class TimeoutFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isSet = false
+
+        func set() {
+            lock.lock()
+            isSet = true
+            lock.unlock()
+        }
+
+        var value: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return isSet
         }
     }
 

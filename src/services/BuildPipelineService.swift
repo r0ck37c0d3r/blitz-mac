@@ -105,8 +105,11 @@ final class ProcessOutputCollector: @unchecked Sendable {
 /// Handles iOS code signing setup, archiving/exporting IPAs, and uploading to TestFlight.
 /// Each method is idempotent — re-running skips already-completed steps via cached signing state.
 actor BuildPipelineService {
-    private static let helperUploadVerifyTimeout = "15s"
-    private static let helperUploadWaitResponseTimeoutSeconds: TimeInterval = 15 * 60
+    private static let cliUploadVerifyTimeout = "15s"
+    /// `asc builds upload` without `--wait`: transfer plus a short verify.
+    private static let cliUploadTimeoutSeconds: TimeInterval = 10 * 60
+    /// `asc builds upload --wait`: transfer plus waiting for processing.
+    private static let cliUploadWaitTimeoutSeconds: TimeInterval = 15 * 60
 
     // MARK: - Signing State (persisted for idempotency)
 
@@ -901,7 +904,7 @@ actor BuildPipelineService {
 
     // MARK: - Upload to TestFlight
 
-    struct HelperBuildUploadResult: Decodable {
+    struct CLIBuildUploadResult: Decodable {
         let uploadId: String
         let fileId: String
         let fileName: String?
@@ -933,7 +936,7 @@ actor BuildPipelineService {
             args += ["--ipa", artifactPath, "--platform", "IOS"]
         }
         if skipPolling {
-            args += ["--verify-timeout", helperUploadVerifyTimeout]
+            args += ["--verify-timeout", cliUploadVerifyTimeout]
         } else {
             args.append("--wait")
         }
@@ -941,34 +944,34 @@ actor BuildPipelineService {
         return args
     }
 
-    static func parseBuildUploadCLIResult(from stdout: String) throws -> HelperBuildUploadResult {
+    static func parseBuildUploadCLIResult(from stdout: String) throws -> CLIBuildUploadResult {
         let trimmed = stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw ProcessRunner.ProcessError(
                 command: "asc builds upload",
                 exitCode: -1,
-                stderr: "ASC helper returned no JSON output for the build upload."
+                stderr: "asc returned no JSON output for the build upload."
             )
         }
         guard let data = trimmed.data(using: .utf8) else {
             throw ProcessRunner.ProcessError(
                 command: "asc builds upload",
                 exitCode: -1,
-                stderr: "ASC helper returned non-UTF8 build upload output."
+                stderr: "asc returned non-UTF8 build upload output."
             )
         }
         do {
-            return try JSONDecoder().decode(HelperBuildUploadResult.self, from: data)
+            return try JSONDecoder().decode(CLIBuildUploadResult.self, from: data)
         } catch {
             throw ProcessRunner.ProcessError(
                 command: "asc builds upload",
                 exitCode: -1,
-                stderr: "Failed to decode ASC helper build upload output: \(error.localizedDescription)"
+                stderr: "Failed to decode asc build upload output: \(error.localizedDescription)"
             )
         }
     }
 
-    static func validatedBuildUploadCLIResult(from stdout: String) throws -> HelperBuildUploadResult {
+    static func validatedBuildUploadCLIResult(from stdout: String) throws -> CLIBuildUploadResult {
         let result = try parseBuildUploadCLIResult(from: stdout)
         guard result.uploaded == true else {
             throw ProcessRunner.ProcessError(
@@ -998,7 +1001,9 @@ actor BuildPipelineService {
             onProgress(msg)
         }
 
-        if let appId, let ascService {
+        // `ascService` stands for "App Store Connect credentials are configured";
+        // the upload itself runs the asc CLI with those credentials.
+        if let appId, ascService != nil {
             emit("Uploading \(platform == .macOS ? "PKG" : "IPA") to App Store Connect...")
             let cliArgs = Self.buildsUploadCommandArguments(
                 appId: appId,
@@ -1006,9 +1011,9 @@ actor BuildPipelineService {
                 platform: platform,
                 skipPolling: skipPolling
             )
-            let cliResult = try await ascService.cliExec(
-                args: cliArgs,
-                responseTimeoutSeconds: skipPolling ? nil : Self.helperUploadWaitResponseTimeoutSeconds
+            let cliResult = try await ASCCLI.run(
+                cliArgs,
+                timeout: skipPolling ? Self.cliUploadTimeoutSeconds : Self.cliUploadWaitTimeoutSeconds
             )
 
             let stderrLines = cliResult.stderr
@@ -1032,14 +1037,14 @@ actor BuildPipelineService {
                 )
             }
 
-            let helperResult = try Self.validatedBuildUploadCLIResult(from: cliResult.stdout)
+            let uploadResult = try Self.validatedBuildUploadCLIResult(from: cliResult.stdout)
 
             emit("Upload committed in App Store Connect.")
             return UploadResult(
                 buildVersion: nil,
                 processingState: skipPolling ? "UPLOAD_COMMITTED" : nil,
-                uploadId: helperResult.uploadId,
-                fileId: helperResult.fileId,
+                uploadId: uploadResult.uploadId,
+                fileId: uploadResult.fileId,
                 uploadCommitted: true,
                 log: log
             )

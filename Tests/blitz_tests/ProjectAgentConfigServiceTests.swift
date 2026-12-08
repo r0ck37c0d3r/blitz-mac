@@ -47,7 +47,10 @@ import Testing
     client.executableURL = URL(fileURLWithPath: "/bin/sh")
     client.arguments = [
         "-c",
-        "\"$0\" /bin/sh -c 'echo $$ > \"$0\"; exec /bin/sleep 60' \"$1\" & sleep 1",
+        // Wait (up to 10 s) for the server to write its pid rather than a fixed
+        // second: the launcher is a python3 script and starts slowly under load.
+        "\"$0\" /bin/sh -c 'echo $$ > \"$0\"; exec /bin/sleep 60' \"$1\" & "
+            + "i=0; while [ ! -s \"$1\" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done",
         launcherPath,
         pidFile.path,
     ]

@@ -16,8 +16,7 @@ ENTITLEMENTS="$ROOT_DIR/scripts/Entitlements.plist"
 TIMESTAMP_MODE="${CODESIGN_TIMESTAMP:-auto}"
 REQUIRE_SIGNED_RELEASE="${BLITZ_REQUIRE_SIGNED_RELEASE:-0}"
 
-# License texts copied to Contents/Resources. NOTICE carries the MIT notice of
-# the bundled ascd helper, so a bundle without it must not be produced.
+# License texts copied to Contents/Resources; a bundle without them must not be produced.
 LICENSE_FILES=(NOTICE LICENSE)
 for license_file in "${LICENSE_FILES[@]}"; do
     if [ ! -f "$ROOT_DIR/$license_file" ]; then
@@ -32,142 +31,6 @@ xml_escape() {
     value="${value//</&lt;}"
     value="${value//>/&gt;}"
     printf '%s' "$value"
-}
-
-resolve_ascd_path() {
-    local candidate="${BLITZ_ASCD_PATH:-}"
-    [ -n "$candidate" ] || return 1
-    [ -x "$candidate" ] || return 1
-    printf '%s\n' "$candidate"
-}
-
-resolve_ascd_source_dir() {
-    local candidates=()
-
-    if [ -n "${BLITZ_ASCD_SOURCE_DIR:-}" ]; then
-        candidates+=("$BLITZ_ASCD_SOURCE_DIR")
-    fi
-
-    candidates+=(
-        "$ROOT_DIR/deps/App-Store-Connect-CLI-helper"
-    )
-
-    local candidate
-    for candidate in "${candidates[@]}"; do
-        [ -n "$candidate" ] || continue
-        if [ -f "$candidate/cmd/ascd/main.go" ]; then
-            printf '%s\n' "$candidate"
-            return 0
-        fi
-    done
-
-    return 1
-}
-
-build_ascd_helper() {
-    local source_dir="$1"
-    local output_dir="$ROOT_DIR/.build/ascd-helper"
-    local output_path="$output_dir/ascd"
-
-    if ! command -v go >/dev/null 2>&1; then
-        echo "ERROR: Go is required to build the bundled ascd helper." >&2
-        echo "       Install Go, or set BLITZ_ASCD_PATH to a prebuilt compatible helper binary." >&2
-        return 1
-    fi
-
-    local ldflags
-    ldflags="$(ascd_version_ldflags "$source_dir")" || return 1
-
-    mkdir -p "$output_dir"
-    echo "Building ascd helper from $source_dir" >&2
-    # -trimpath drops local paths; -buildvcs=false stops Go embedding the
-    # enclosing repo's state (inside the submodule that is the Blitz checkout,
-    # which would change the binary on every Blitz commit). Version info comes
-    # from the ldflags above instead.
-    (
-        cd "$source_dir"
-        go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$output_path" ./cmd/ascd
-    ) || return 1
-    printf '%s\n' "$output_path"
-}
-
-# Reads one key from deps/asc-helper-upstream.txt (key=value lines).
-asc_helper_upstream_value() {
-    local file="$ROOT_DIR/deps/asc-helper-upstream.txt"
-    [ -f "$file" ] || return 0
-    sed -n "s/^$1=//p" "$file" | head -1 | tr -d '[:space:]'
-}
-
-# Prints -X flags so `asc --version` reports
-# "<upstream release>+blitz-fork (commit: <fork commit>, date: <commit date>)".
-# Uses the commit date, not the build time, so rebuilds stay reproducible.
-ascd_version_ldflags() {
-    local source_dir="$1"
-    local default_dir="$ROOT_DIR/deps/App-Store-Connect-CLI-helper"
-    local is_default=0
-    if [ "$(cd "$source_dir" && pwd -P)" = "$(cd "$default_dir" 2>/dev/null && pwd -P)" ]; then
-        is_default=1
-    fi
-
-    local head_commit="" short_commit="unknown" commit_date="unknown"
-    if [ -e "$source_dir/.git" ] && head_commit="$(git -C "$source_dir" rev-parse HEAD 2>/dev/null)"; then
-        short_commit="$(git -C "$source_dir" rev-parse --short=12 HEAD)"
-        commit_date="$(TZ=UTC0 git -C "$source_dir" log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
-        if [ -n "$(git -C "$source_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
-            short_commit="${short_commit}-dirty"
-        fi
-    else
-        head_commit=""
-        echo "WARNING: $source_dir is not a git checkout; ascd commit and date will be 'unknown'." >&2
-    fi
-
-    local upstream_version fork_commit
-    upstream_version="$(asc_helper_upstream_value upstream_version)"
-    fork_commit="$(asc_helper_upstream_value fork_commit)"
-
-    if [ -z "$upstream_version" ] || [ -z "$fork_commit" ]; then
-        echo "ERROR: deps/asc-helper-upstream.txt is missing upstream_version or fork_commit." >&2
-        echo "       It records which upstream asc release the helper fork is based on." >&2
-        echo "       See docs/asc-helper.md." >&2
-        return 1
-    fi
-
-    if [ "$head_commit" != "$fork_commit" ]; then
-        if [ "$is_default" = "1" ]; then
-            echo "ERROR: deps/App-Store-Connect-CLI-helper is at ${head_commit:-an unknown commit}," >&2
-            echo "       but deps/asc-helper-upstream.txt describes $fork_commit." >&2
-            echo "       Update deps/asc-helper-upstream.txt for the new pin (see docs/asc-helper.md)," >&2
-            echo "       or run: git submodule update --init --recursive" >&2
-            return 1
-        fi
-        echo "WARNING: $source_dir is not the pinned helper commit; its upstream base is unknown." >&2
-        echo "         asc --version will report 'unknown+blitz-fork'." >&2
-        upstream_version="unknown"
-    fi
-
-    printf '%s\n' "-X main.version=${upstream_version}+blitz-fork -X main.commit=${short_commit} -X main.date=${commit_date}"
-}
-
-# Prints the version a helper binary reports. Clears the daemon's version
-# override, and BLITZ_AGENT_SESSION so the fork's leftover usage reporting
-# stays off even if the builder's shell sets its variables.
-ascd_reported_version() {
-    env -u BLITZ_AGENT_SESSION -u ASC_HELPER_CLI_VERSION \
-        "$1" __ascd_run_cli__ --version 2>/dev/null | head -1 || true
-}
-
-verify_ascd_helper() {
-    local helper_path="$1"
-    local response
-
-    response="$(printf '{"id":"bundle-check","method":"ping"}\n' | "$helper_path" 2>/dev/null | head -1 || true)"
-    case "$response" in
-        *'"id":"bundle-check"'*'"result"'*)
-            return 0
-            ;;
-    esac
-
-    return 1
 }
 
 if [ "$CONFIG" = "debug" ] && [ "$TIMESTAMP_MODE" = "auto" ]; then
@@ -228,44 +91,6 @@ else
     echo "WARNING: blitz-macos-mcp helper was not built; MCP integration will be unavailable."
 fi
 
-ASC_HELPER_BINARY="$(resolve_ascd_path || true)"
-if [ -z "$ASC_HELPER_BINARY" ]; then
-    ASC_HELPER_SOURCE_DIR="$(resolve_ascd_source_dir || true)"
-    if [ -n "$ASC_HELPER_SOURCE_DIR" ]; then
-        ASC_HELPER_BINARY="$(build_ascd_helper "$ASC_HELPER_SOURCE_DIR")"
-    fi
-fi
-
-if [ -n "$ASC_HELPER_BINARY" ]; then
-    if ! verify_ascd_helper "$ASC_HELPER_BINARY"; then
-        echo "ERROR: ascd helper is not compatible with Blitz:"
-        echo "       $ASC_HELPER_BINARY"
-        echo "       Expected the forked helper binary with the JSON-line long-lived protocol."
-        exit 1
-    fi
-    ASC_HELPER_VERSION="$(ascd_reported_version "$ASC_HELPER_BINARY")"
-    case "$ASC_HELPER_VERSION" in
-        ""|dev*)
-            echo "WARNING: ascd helper reports version '${ASC_HELPER_VERSION:-<none>}'."
-            echo "         A prebuilt BLITZ_ASCD_PATH binary keeps whatever version it was built with;"
-            echo "         build from source (see docs/asc-helper.md) to get a stamped version."
-            ;;
-    esac
-    cp "$ASC_HELPER_BINARY" "$BUNDLE_DIR/Contents/Helpers/ascd"
-    chmod 755 "$BUNDLE_DIR/Contents/Helpers/ascd"
-    echo "Copied ascd helper into app bundle from $ASC_HELPER_BINARY"
-    echo "  ascd version: ${ASC_HELPER_VERSION:-<none>}"
-else
-    echo "ERROR: ascd helper not found."
-    echo "       Set BLITZ_ASCD_PATH to a built forked helper binary, or"
-    echo "       set BLITZ_ASCD_SOURCE_DIR to the App-Store-Connect-CLI-helper fork checkout."
-    echo "       Source builds can also place the fork at:"
-    echo "       $ROOT_DIR/deps/App-Store-Connect-CLI-helper"
-    echo "       If you cloned Blitz from git, run:"
-    echo "       git submodule update --init --recursive"
-    exit 1
-fi
-
 # Generate app icon (.icns) from PNG
 ICON_PNG="$ROOT_DIR/src/resources/blitz-icon.png"
 ICON_ICNS="$BUNDLE_DIR/Contents/Resources/AppIcon.icns"
@@ -316,7 +141,7 @@ if [ -d "$PKG_SCRIPTS_SRC" ]; then
     echo "Embedded pkg-scripts in .app bundle"
 fi
 
-# Ship the license texts (Blitz's Apache-2.0 LICENSE, NOTICE with the ascd helper's MIT notice)
+# Ship the license texts (Blitz's Apache-2.0 LICENSE and NOTICE)
 for license_file in "${LICENSE_FILES[@]}"; do
     cp "$ROOT_DIR/$license_file" "$BUNDLE_DIR/Contents/Resources/$license_file"
 done
@@ -402,10 +227,6 @@ done
 if [ -f "$BUNDLE_DIR/Contents/Helpers/blitz-macos-mcp" ]; then
     codesign_bundle_path "$BUNDLE_DIR/Contents/Helpers/blitz-macos-mcp"
     echo "  Signed: $BUNDLE_DIR/Contents/Helpers/blitz-macos-mcp"
-fi
-if [ -f "$BUNDLE_DIR/Contents/Helpers/ascd" ]; then
-    codesign_bundle_path "$BUNDLE_DIR/Contents/Helpers/ascd"
-    echo "  Signed: $BUNDLE_DIR/Contents/Helpers/ascd"
 fi
 
 # Sign the .app bundle (must be after nested signing)
