@@ -3,7 +3,7 @@ import SwiftUI
 struct TestsView: View {
     @Bindable var appState: AppState
 
-    private var iphoneMCPConfigured: Bool {
+    private var deviceToolsConfigured: Bool {
         guard let projectId = appState.activeProjectId else { return false }
         let mcpFile = ProjectStorage().baseDirectory
             .appendingPathComponent(projectId)
@@ -11,7 +11,7 @@ struct TestsView: View {
         guard let data = try? Data(contentsOf: mcpFile),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let servers = json["mcpServers"] as? [String: Any] else { return false }
-        return servers["blitz-iphone"] != nil
+        return servers["blitz-macos"] != nil
     }
 
     var body: some View {
@@ -54,7 +54,7 @@ struct TestsView: View {
             Label("Automate Testing with AI Agents", systemImage: "sparkles")
                 .font(.title2.weight(.semibold))
 
-            Text("In a Blitz project directory, you can ask agents to use iPhones to test features and find bugs. Using Blitz's **iPhone-MCP**, your agent can tap, swipe, and type in both simulated and physical iPhone devices.")
+            Text("In a Blitz project, agents can test features and find bugs on the iOS simulator. Through Blitz's device tools, your agent reads the screen, taps, swipes, and types.")
                 .font(.body)
                 .foregroundStyle(.secondary)
         }
@@ -65,11 +65,11 @@ struct TestsView: View {
     private var statusBadge: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(iphoneMCPConfigured ? .green : .orange)
+                .fill(deviceToolsConfigured ? .green : .orange)
                 .frame(width: 8, height: 8)
-            Text(iphoneMCPConfigured
-                 ? "iPhone-MCP configured in this project"
-                 : "iPhone-MCP not found — open a project to get started")
+            Text(deviceToolsConfigured
+                 ? "Device tools are set up for this project"
+                 : "Open a project to set up device tools")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -78,39 +78,39 @@ struct TestsView: View {
     // MARK: - Details
 
     private let detailSignup = """
-    The agent generates the screens, hooks them up to your backend, then uses **iPhone-MCP** to walk through the flow:
+    The agent generates the screens, hooks them up to your backend, then walks through the flow on the simulator:
 
     1. Launch the app and navigate to the signup screen
-    2. Type a test email and password using `device_action`
+    2. Type a test email and password with `device_type_text`
     3. Tap "Sign Up" and verify the home screen loads
     4. Tap "Sign Out" and confirm it returns to login
     5. Sign back in with the same credentials
-    6. Use `describe_screen` to verify the user is logged in
+    6. Use `device_describe_screen` to verify the user is logged in
 
     If any step fails, the agent sees the actual screen and can debug immediately.
     """
 
     private let detailScreenshots = """
-    The agent uses **iPhone-MCP** to put the app in exactly the right state before each capture:
+    The agent puts the app in exactly the right state before each capture:
 
     1. Navigate to each screen and configure the UI — scroll, tap into views, fill in data
-    2. Call `get_screenshot` to capture each state at full resolution
+    2. Call `device_screenshot` to capture each state at full resolution
     3. Use `screenshots_switch_localization` → `screenshots_put_track_slot` / `screenshots_remove_track_slot` / `screenshots_reorder_track` → `screenshots_save` to upload to App Store Connect
 
     You get pixel-perfect, context-rich screenshots without touching the simulator.
     """
 
     private let detailSubscriptions = """
-    The agent handles the full lifecycle — from App Store Connect to on-device testing:
+    The agent handles the full lifecycle — from App Store Connect to testing on the simulator:
 
     1. Call `asc_create_subscription` to create a subscription group and pricing plan
     2. Add a paywall screen in your codebase triggered by the appropriate user action
-    3. Build and deploy to a **physical device** with a sandbox Apple ID
-    4. Use **iPhone-MCP** to navigate through the app until the paywall appears
-    5. Tap "Subscribe" to trigger the sandbox Apple Pay flow
+    3. Build and run on the simulator with a StoreKit configuration file or a sandbox Apple Account
+    4. Navigate through the app until the paywall appears
+    5. Tap "Subscribe" to trigger the purchase flow
     6. Confirm the premium content unlocks after purchase
 
-    **Note:** Create a Sandbox Apple Account in App Store Connect → Users and Access → Sandbox, and sign into it on the test device. The agent handles everything else.
+    **Note:** To test with a sandbox account, create one in App Store Connect → Users and Access → Sandbox and sign into it on the simulator. The agent handles everything else.
     """
 }
 

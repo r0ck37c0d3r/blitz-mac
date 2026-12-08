@@ -83,7 +83,7 @@ struct TouchOverlayView: View {
     let onTap: (Double, Double) -> Void
     /// (fromX, fromY, toX, toY, duration, delta)
     let onSwipe: (Double, Double, Double, Double, Double, Int) -> Void
-    let gestureVisualization: GestureVisualizationSocketService
+    let gestureVisualization: GestureOverlayModel
     let activeDeviceID: String?
     let skin: TouchOverlaySkin
 

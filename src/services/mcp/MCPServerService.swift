@@ -226,8 +226,9 @@ actor MCPServerService {
                 ],
                 "serverInfo": [
                     "name": "blitz-mcp",
-                    "version": "1.0.0"
-                ]
+                    "version": Self.serverVersion()
+                ],
+                "instructions": Self.instructions
             ] as [String: Any]
 
         case "notifications/initialized":
@@ -264,6 +265,26 @@ actor MCPServerService {
             return errorResponse(id: id, code: -32603, message: "Failed to encode MCP response.")
         }
         return json
+    }
+
+    /// Sent in the `initialize` result; MCP clients show it to the agent.
+    static let instructions = """
+    Blitz is a macOS app for building iOS apps. This server controls it: projects, \
+    the iOS simulator, App Store Connect (metadata, screenshots, pricing, builds, \
+    TestFlight, submission) and the build pipeline. Interact with the simulator through \
+    the device_* tools (device_describe_screen, device_tap, device_swipe, \
+    device_type_text, device_run_actions, device_screenshot, ...). Call \
+    device_describe_screen before tapping and use the centre points it returns. Read \
+    tab data with get_tab_state rather than screenshots. Tools that change App Store \
+    Connect data, the project, settings or the build pipeline ask the user for approval \
+    in Blitz unless the user turned that off; a denied call returns a message saying so.
+    """
+
+    /// The app's version (`CFBundleShortVersionString`), or "0.0.0" when not run from a bundle.
+    static func serverVersion(bundle: Bundle = .main) -> String {
+        let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        guard let version, !version.isEmpty else { return "0.0.0" }
+        return version
     }
 
     private func errorResponse(id: Any, code: Int, message: String) -> String {

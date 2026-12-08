@@ -6,10 +6,9 @@ This project is opened in **Blitz**, a native macOS iOS/macOS development IDE wi
 
 ### MCP Servers
 
-Two MCP servers are configured in `.mcp.json`:
+One MCP server is configured in `.mcp.json`:
 
-- **`blitz-macos`** — Controls the Blitz app: project state, tab navigation, App Store Connect forms, build pipeline, settings.
-- **`blitz-iphone`** — Controls the iOS device/simulator: tap, swipe, type, screenshots, UI hierarchy. See [iPhone MCP docs](https://github.com/blitzdotdev/iPhone-mcp).
+- **`blitz-macos`** — Controls the Blitz app: project state, tab navigation, App Store Connect forms, build pipeline, settings, and the iOS simulator through the `device_*` tools (`device_describe_screen`, `device_tap`, `device_swipe`, `device_type_text`, `device_press_button`, `device_press_key`, `device_launch_app`, `device_terminate_app`, `device_list_apps`, `device_run_actions`, `device_screenshot`).
 - **`asc` CLI** — The open-source App Store Connect CLI at `~/.blitz/bin/asc` (Blitz installs a pinned release) for direct App Store Connect API access. Shares credentials with Blitz MCP tools automatically (no separate login needed). Confirm syntax with `asc <command> --help`.
 
 ### MCP Tools vs `asc` CLI vs Direct API Calls
@@ -39,9 +38,9 @@ Both tools share the same API key via Blitz's auth bridge (`~/.blitz/asc-agent/c
 
 After making code changes:
 1. Wait briefly for hot reload / rebuild
-2. Use `blitz-iphone` `describe_screen` to verify the UI updated as expected
-3. Use `blitz-iphone` `device_action` to interact (tap buttons, enter text, navigate)
-4. Use `blitz-iphone` `describe_screen` again to verify the result
+2. Use `device_describe_screen` to verify the UI updated as expected
+3. Use `device_tap`, `device_type_text` and `device_swipe` (or `device_run_actions` for several steps) to interact, with the centre points from the description
+4. Use `device_describe_screen` again to verify the result
 
 ## App Store Connect Tools
 

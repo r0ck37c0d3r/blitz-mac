@@ -39,10 +39,8 @@ release ships its own client wheel; neither has been tested with Blitz.
 `~/.blitz/idb-companion/bin/idb_companion` is the path every caller uses:
 
 - the Blitz app: `src/services/simulator/IDBClient.swift`, path from
-  `BlitzPaths.idbCompanionPath`
-- `@blitzdev/iphone-mcp` (`dist/idb/idb-client.js`, installed under
-  `~/.blitz/node-runtime`): tries `~/.blitz-iphone-mcp/idb-companion/...`, then
-  this path
+  `BlitzPaths.idbCompanionPath`. The simulator view and the MCP `device_*`
+  tools both go through it.
 - scripts that run `~/.blitz/python/bin/idb --companion-path <this path> ...`
 
 v1.1.8 ships the binary at that path, next to `Frameworks/`. v1.8.0 has a
@@ -87,12 +85,3 @@ refused" or keeps using a dead companion:
 pkill -f idb_companion
 rm -f /tmp/idb/state /tmp/idb/<udid>_companion.sock
 ```
-
-## Known issue: @blitzdev/iphone-mcp reports failed gestures as success
-
-That package is not in this repo. It writes commands to a persistent
-`idb shell --no-prompt` and never reads the answer. A failed tap still
-returns "Tapped at (x, y)". `idb shell` answers each command with
-`SUCCESS=1`, or with `SUCCESS=0` after the error text on stderr. Argument
-errors and unexpected exceptions end the shell. The package should wait for
-that line, as Blitz's own `IDBShellSession` does.

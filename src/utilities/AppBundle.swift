@@ -33,8 +33,19 @@ extension Bundle {
         if let execPath, let bundle = Bundle(path: execPath) {
             return bundle
         }
+
+        // 4. `swift test`: next to the .xctest bundle that holds this code, in .build/<config>/
+        let testPath = Bundle(for: AppResourcesLocator.self).bundleURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("\(bundleName).bundle").path
+        if let bundle = Bundle(path: testPath) {
+            return bundle
+        }
         #endif
 
         fatalError("Could not find resource bundle \(bundleName)")
     }()
 }
+
+/// Anchor for `Bundle(for:)`: finds the bundle this module's code was loaded from.
+private final class AppResourcesLocator {}

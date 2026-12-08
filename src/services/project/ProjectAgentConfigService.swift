@@ -9,139 +9,12 @@ struct ProjectAgentConfigService {
         case agents = ".agents"
     }
 
-    private func blitzIphoneCommand(nodeRuntimeBin: String) -> (command: String, args: [String], env: [String: String]) {
-        let pathEnv = "\(nodeRuntimeBin):/usr/bin:/bin:/usr/sbin:/sbin"
-        let command: String
-        let args: [String]
+    /// Where project skills from the asc skills repository come from.
+    var ascSkillsCheckout: ASCSkillsCheckout = .pinned
 
-        if let localCLI = Self.localBlitzIphoneCLIPath() {
-            let localNode = Self.localNodePath() ?? "/opt/homebrew/bin/node"
-            command = localNode
-            args = [localCLI]
-        } else if FileManager.default.isExecutableFile(atPath: nodeRuntimeBin + "/node"),
-                  FileManager.default.isExecutableFile(atPath: nodeRuntimeBin + "/iphone-mcp") {
-            command = nodeRuntimeBin + "/node"
-            args = [nodeRuntimeBin + "/iphone-mcp"]
-        } else {
-            command = nodeRuntimeBin + "/npx"
-            args = ["-y", "@blitzdev/iphone-mcp"]
-        }
-
-        let env = ["PATH": "\(pathEnv):/opt/homebrew/bin:/usr/local/bin"]
-        if let launcher = Self.ensureDetachedMCPLauncher() {
-            return (
-                command: launcher,
-                args: [command] + args,
-                env: env
-            )
-        }
-
-        return (
-            command: command,
-            args: args,
-            env: env
-        )
-    }
-
-    private static func ensureDetachedMCPLauncher() -> String? {
-        let fm = FileManager.default
-        let launcherURL = BlitzPaths.bin.appendingPathComponent("blitz-detached-mcp")
-        let script = """
-        #!/usr/bin/env python3
-        import os
-        import signal
-        import sys
-        import time
-
-        def stop_server(child_pid: int) -> None:
-            # The child is a session leader (setsid), so its pid is also its process group:
-            # this stops the server and anything it spawned.
-            try:
-                os.killpg(child_pid, signal.SIGTERM)
-            except ProcessLookupError:
-                return
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if os.waitpid(child_pid, os.WNOHANG)[0] == child_pid:
-                    return
-                time.sleep(0.1)
-            try:
-                os.killpg(child_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-
-        def main() -> int:
-            if len(sys.argv) < 2:
-                print("usage: blitz-detached-mcp <command> [args...]", file=sys.stderr)
-                return 64
-
-            client_pid = os.getppid()
-            child_pid = os.fork()
-            if child_pid == 0:
-                os.setsid()
-                os.execvpe(sys.argv[1], sys.argv[1:], os.environ)
-
-            def forward(sig, _frame):
-                try:
-                    os.kill(child_pid, sig)
-                except ProcessLookupError:
-                    pass
-
-            for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-                signal.signal(sig, forward)
-
-            # The MCP client can exit without signalling us (killed, crashed, terminal closed).
-            # The detached server never sees that, so watch for being reparented and stop it
-            # rather than leave it running with its viewer port open.
-            while True:
-                try:
-                    pid, status = os.waitpid(child_pid, os.WNOHANG)
-                except InterruptedError:
-                    continue
-                if pid == child_pid:
-                    break
-                if os.getppid() != client_pid:
-                    stop_server(child_pid)
-                    return 0
-                time.sleep(1)
-
-            if os.WIFEXITED(status):
-                return os.WEXITSTATUS(status)
-            if os.WIFSIGNALED(status):
-                return 128 + os.WTERMSIG(status)
-            return 1
-
-        if __name__ == "__main__":
-            raise SystemExit(main())
-        """
-
-        do {
-            try fm.createDirectory(at: BlitzPaths.bin, withIntermediateDirectories: true)
-            try script.write(to: launcherURL, atomically: true, encoding: .utf8)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcherURL.path)
-            return launcherURL.path
-        } catch {
-            print("[ProjectAgentConfigService] Failed to write detached MCP launcher: \(error)")
-            return nil
-        }
-    }
-
-    private static func localBlitzIphoneCLIPath() -> String? {
-        let candidate = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("superapp/blitz-ios-mcp/dist/cli.js")
-        guard FileManager.default.isExecutableFile(atPath: candidate.path) else {
-            return nil
-        }
-        return candidate.path
-    }
-
-    private static func localNodePath() -> String? {
-        let candidates = [
-            "/opt/homebrew/bin/node",
-            "/usr/local/bin/node",
-        ]
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
-    }
+    /// Server names older Blitz versions wrote into agent configs. Removed from
+    /// existing files; nothing else in those files is touched.
+    static let retiredServerNames = ["blitz-iphone", "blitz-ios"]
 
     func ensureGlobalMCPConfigs(whitelistBlitzMCP: Bool = true, allowASCCLICalls: Bool = false) {
         let fm = FileManager.default
@@ -171,7 +44,7 @@ struct ProjectAgentConfigService {
             Self.ensureAllowPermission("Bash(asc:*)", in: &allowList)
         }
         let settings: [String: Any] = [
-            "enabledMcpjsonServers": ["blitz-macos", "blitz-iphone"],
+            "enabledMcpjsonServers": ["blitz-macos"],
             "permissions": ["allow": allowList]
         ]
         if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]) {
@@ -255,59 +128,33 @@ struct ProjectAgentConfigService {
     ) {
         let mcpFile = directory.appendingPathComponent(".mcp.json")
         let helperPath = BlitzPaths.mcpHelper.path
-
         let blitzMacosEntry: [String: Any] = ["command": helperPath]
-        let nodeRuntimeBin = BlitzPaths.nodeDir.path
-        let blitzIphoneCommand = blitzIphoneCommand(nodeRuntimeBin: nodeRuntimeBin)
-        let blitzIphoneEntry: [String: Any] = [
-            "command": blitzIphoneCommand.command,
-            "args": blitzIphoneCommand.args,
-            "env": blitzIphoneCommand.env
-        ]
 
-        var root: [String: Any]
-        if let data = try? Data(contentsOf: mcpFile),
-           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            root = existing
+        if ProjectPathGuard.isSafeToWrite(mcpFile, under: directory) {
+            var root: [String: Any] = [:]
+            if let data = try? Data(contentsOf: mcpFile),
+               let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                root = existing
+            }
             var servers = root["mcpServers"] as? [String: Any] ?? [:]
             servers["blitz-macos"] = blitzMacosEntry
-            servers["blitz-iphone"] = blitzIphoneEntry
-            servers.removeValue(forKey: "blitz-ios")
+            for name in Self.retiredServerNames { servers.removeValue(forKey: name) }
             root["mcpServers"] = servers
-        } else {
-            root = ["mcpServers": [
-                "blitz-macos": blitzMacosEntry,
-                "blitz-iphone": blitzIphoneEntry
-            ]]
-        }
-
-        guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
-            return
-        }
-        do {
-            try data.write(to: mcpFile)
-        } catch {
-            print("[ProjectAgentConfigService] Failed to write .mcp.json: \(error)")
+            Self.writeJSON(root, to: mcpFile)
         }
 
         let codexDir = directory.appendingPathComponent(".codex")
         let codexConfig = codexDir.appendingPathComponent("config.toml")
         let codexMacEnabledTools = whitelistBlitzMCP ? Self.blitzMacosToolNames() : Self.minimalBlitzMacosToolNames()
-        let codexIphoneEnabledTools = whitelistBlitzMCP ? Self.blitzIphoneToolNames() : []
         let codexMacEnabledToolsToml = codexMacEnabledTools
-            .map { "\"\(Self.escapeTOMLString($0))\"" }
-            .joined(separator: ", ")
-        let codexIphoneEnabledToolsToml = codexIphoneEnabledTools
-            .map { "\"\(Self.escapeTOMLString($0))\"" }
-            .joined(separator: ", ")
-        let codexIphonePathEnv = blitzIphoneCommand.env["PATH"] ?? "\(nodeRuntimeBin):/usr/bin:/bin:/usr/sbin:/sbin"
-        let codexIphoneArgsToml = blitzIphoneCommand.args
             .map { "\"\(Self.escapeTOMLString($0))\"" }
             .joined(separator: ", ")
         let codexProjectDocFallbackLine = includeProjectDocFallback
             ? "project_doc_fallback_filenames = [\".claude/rules/blitz.md\"]"
             : ""
         let codexProjectDocMaxBytesLine = includeProjectDocFallback ? "project_doc_max_bytes = 65536" : ""
+        // Blitz owns this file and rewrites it whole, which also drops the
+        // retired blitz-iphone server tables.
         let toml = """
         \(codexProjectDocFallbackLine)
         \(codexProjectDocMaxBytesLine)
@@ -316,26 +163,21 @@ struct ProjectAgentConfigService {
         command = "\(Self.escapeTOMLString(helperPath))"
         cwd = "\(Self.escapeTOMLString(directory.path))"
         enabled_tools = [\(codexMacEnabledToolsToml)]
-
-        [mcp_servers."blitz-iphone"]
-        command = "\(Self.escapeTOMLString(blitzIphoneCommand.command))"
-        args = [\(codexIphoneArgsToml)]
-        cwd = "\(Self.escapeTOMLString(directory.path))"
-        enabled_tools = [\(codexIphoneEnabledToolsToml)]
-
-        [mcp_servers."blitz-iphone".env]
-        PATH = "\(Self.escapeTOMLString(codexIphonePathEnv))"
         """
-        do {
-            try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
-            try toml.write(to: codexConfig, atomically: true, encoding: .utf8)
-        } catch {
-            print("[ProjectAgentConfigService] Failed to write .codex/config.toml: \(error)")
+        if ProjectPathGuard.isSafeToWrite(codexConfig, under: directory) {
+            do {
+                try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
+                try toml.write(to: codexConfig, atomically: true, encoding: .utf8)
+            } catch {
+                print("[ProjectAgentConfigService] Failed to write .codex/config.toml: \(error)")
+            }
         }
 
         let codexRulesDir = codexDir.appendingPathComponent("rules")
         let codexBlitzRulesFile = codexRulesDir.appendingPathComponent("blitz.rules")
-        if allowASCCLICalls {
+        if !ProjectPathGuard.isSafeToWrite(codexBlitzRulesFile, under: directory) {
+            // Skipped; the guard logged why.
+        } else if allowASCCLICalls {
             let ascPath = BlitzPaths.bin.appendingPathComponent("asc").path
             let rules = """
             # Managed by Blitz. Allows ASC CLI commands without approval prompts.
@@ -353,6 +195,7 @@ struct ProjectAgentConfigService {
         }
 
         let opencodeConfig = directory.appendingPathComponent("opencode.json")
+        guard ProjectPathGuard.isSafeToWrite(opencodeConfig, under: directory) else { return }
         var opencodeRoot: [String: Any] = [:]
         if let data = try? Data(contentsOf: opencodeConfig),
            let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
@@ -368,15 +211,7 @@ struct ProjectAgentConfigService {
             "command": [helperPath],
             "enabled": true,
         ]
-        opencodeMcp["blitz-iphone"] = [
-            "type": "local",
-            "command": [blitzIphoneCommand.command] + blitzIphoneCommand.args,
-            "enabled": true,
-            "environment": [
-                "PATH": codexIphonePathEnv,
-            ],
-        ]
-        opencodeMcp.removeValue(forKey: "blitz-ios")
+        for name in Self.retiredServerNames { opencodeMcp.removeValue(forKey: name) }
         opencodeRoot["mcp"] = opencodeMcp
 
         var opencodePermission: [String: Any] = [:]
@@ -384,6 +219,10 @@ struct ProjectAgentConfigService {
             opencodePermission = existingPermission
         } else if let existingPermissionString = opencodeRoot["permission"] as? String {
             opencodePermission["*"] = existingPermissionString
+        }
+
+        for key in opencodePermission.keys where Self.retiredServerNames.contains(where: { key.hasPrefix("\($0)_") }) {
+            opencodePermission.removeValue(forKey: key)
         }
 
         let opencodeMCPPermissionKeys = Self.allOpenCodeBlitzMCPPermissionKeys()
@@ -428,13 +267,7 @@ struct ProjectAgentConfigService {
         }
         opencodeRoot["permission"] = opencodePermission
 
-        if let data = try? JSONSerialization.data(withJSONObject: opencodeRoot, options: [.prettyPrinted, .sortedKeys]) {
-            do {
-                try data.write(to: opencodeConfig)
-            } catch {
-                print("[ProjectAgentConfigService] Failed to write opencode.json: \(error)")
-            }
-        }
+        Self.writeJSON(opencodeRoot, to: opencodeConfig)
     }
 
     func ensureClaudeFiles(
@@ -448,71 +281,92 @@ struct ProjectAgentConfigService {
         let claudeDir = projectDir.appendingPathComponent(".claude")
 
         let settingsFile = claudeDir.appendingPathComponent("settings.local.json")
-        try? fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
-        let correctServers = ["blitz-macos", "blitz-iphone"]
-        var settings: [String: Any]
-        if fm.fileExists(atPath: settingsFile.path),
-           let data = try? Data(contentsOf: settingsFile),
-           var existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            existing["enabledMcpjsonServers"] = correctServers
-            if var perms = existing["permissions"] as? [String: Any],
-               var allow = perms["allow"] as? [String] {
-                allow.removeAll { $0.contains("blitz-ios") }
-                if whitelistBlitzMCP {
-                    let blitzTools = Self.allBlitzMCPToolPermissions()
-                    for tool in blitzTools where !allow.contains(tool) {
-                        allow.append(tool)
-                    }
-                }
-                if allowASCCLICalls {
-                    Self.ensureAllowPermission("Bash(asc:*)", in: &allow)
-                } else {
-                    allow.removeAll { $0 == "Bash(asc:*)" }
-                }
-                perms["allow"] = allow
-                existing["permissions"] = perms
-            }
-            settings = existing
-        } else {
-            var defaultAllow: [String] = [
-                "Bash(curl:*)",
-                "Bash(xcrun simctl terminate:*)",
-                "Bash(xcrun simctl launch:*)",
-                "mcp__blitz-macos__app_get_state",
-            ]
-            if whitelistBlitzMCP {
-                defaultAllow = Self.allBlitzMCPToolPermissions() + [
+        if ProjectPathGuard.isSafeToWrite(settingsFile, under: projectDir) {
+            try? fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+            var settings: [String: Any]
+            if let data = try? Data(contentsOf: settingsFile),
+               let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                settings = Self.mergedClaudeSettings(
+                    existing,
+                    whitelistBlitzMCP: whitelistBlitzMCP,
+                    allowASCCLICalls: allowASCCLICalls
+                )
+            } else {
+                var defaultAllow: [String] = [
                     "Bash(curl:*)",
                     "Bash(xcrun simctl terminate:*)",
                     "Bash(xcrun simctl launch:*)",
+                    "mcp__blitz-macos__app_get_state",
+                ]
+                if whitelistBlitzMCP {
+                    defaultAllow = Self.allBlitzMCPToolPermissions() + [
+                        "Bash(curl:*)",
+                        "Bash(xcrun simctl terminate:*)",
+                        "Bash(xcrun simctl launch:*)",
+                    ]
+                }
+                if allowASCCLICalls {
+                    Self.ensureAllowPermission("Bash(asc:*)", in: &defaultAllow)
+                }
+                settings = [
+                    "permissions": ["allow": defaultAllow],
+                    "enabledMcpjsonServers": ["blitz-macos"],
                 ]
             }
-            if allowASCCLICalls {
-                Self.ensureAllowPermission("Bash(asc:*)", in: &defaultAllow)
-            }
-            settings = [
-                "permissions": ["allow": defaultAllow],
-                "enabledMcpjsonServers": correctServers,
-            ]
-        }
-        if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: settingsFile)
+            Self.writeJSON(settings, to: settingsFile)
         }
 
         let claudeMdFile = projectDir.appendingPathComponent("CLAUDE.md")
-        if !fm.fileExists(atPath: claudeMdFile.path) {
+        if !ProjectPathGuard.lexists(claudeMdFile, fm),
+           ProjectPathGuard.isSafeToWrite(claudeMdFile, under: projectDir) {
             try? Self.claudeMdContent(projectType: projectType)
                 .write(to: claudeMdFile, atomically: true, encoding: .utf8)
         }
 
         let rulesDir = claudeDir.appendingPathComponent("rules")
-        try? fm.createDirectory(at: rulesDir, withIntermediateDirectories: true)
-
         let blitzRules = rulesDir.appendingPathComponent("blitz.md")
-        try? Self.blitzRulesContent().write(to: blitzRules, atomically: true, encoding: .utf8)
+        if ProjectPathGuard.isSafeToWrite(blitzRules, under: projectDir) {
+            try? fm.createDirectory(at: rulesDir, withIntermediateDirectories: true)
+            try? Self.blitzRulesContent().write(to: blitzRules, atomically: true, encoding: .utf8)
+        }
 
         ensureReviewerAgent(projectDir: projectDir)
         ensureProjectSkills(projectDir: projectDir)
+    }
+
+    /// Updates an existing `.claude/settings.local.json`: keeps everything the
+    /// user added, removes retired server names and their `mcp__<name>__` tool
+    /// permissions, and adds the `blitz-macos` server and (when whitelisted) its tools.
+    static func mergedClaudeSettings(
+        _ existing: [String: Any],
+        whitelistBlitzMCP: Bool,
+        allowASCCLICalls: Bool
+    ) -> [String: Any] {
+        var settings = existing
+        var servers = (existing["enabledMcpjsonServers"] as? [String]) ?? []
+        servers.removeAll { retiredServerNames.contains($0) }
+        if !servers.contains("blitz-macos") { servers.insert("blitz-macos", at: 0) }
+        settings["enabledMcpjsonServers"] = servers
+
+        if var perms = existing["permissions"] as? [String: Any],
+           var allow = perms["allow"] as? [String] {
+            allow.removeAll { entry in
+                retiredServerNames.contains { entry.hasPrefix("mcp__\($0)__") }
+            }
+            if whitelistBlitzMCP {
+                for tool in allBlitzMCPToolPermissions() where !allow.contains(tool) {
+                    allow.append(tool)
+                }
+            }
+            if allowASCCLICalls {
+                ensureAllowPermission("Bash(asc:*)", in: &allow)
+            } else {
+                allow.removeAll { $0 == "Bash(asc:*)" }
+            }
+            perms["allow"] = allow
+            settings["permissions"] = perms
+        }
+        return settings
     }
 
     /// Writes the bundled App Store review agent into the project (no git, no network).
@@ -520,55 +374,56 @@ struct ProjectAgentConfigService {
         ReviewerAgentInstaller.install(projectDir: projectDir)
     }
 
+    /// Copies agent skills into `<project>/.claude/skills` and `<project>/.agents/skills`:
+    /// skills from the pinned asc skills checkout (fetched once per user, in the
+    /// background), then the skills bundled with Blitz, which win on a name clash.
+    /// When the checkout cannot be fetched, the skills a project already has stay.
     func ensureProjectSkills(projectDir: URL) {
         let fm = FileManager.default
-        let claudeDir = projectDir.appendingPathComponent(".claude")
-        let repoDir = claudeDir.appendingPathComponent("asc-skills")
         let skillDirectories = projectSkillDirectories(projectDir: projectDir)
+            .filter { ProjectPathGuard.isSafeToWrite($0, under: projectDir) }
 
         for skillsDir in skillDirectories {
             try? fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
         }
 
         if let bundledSkillsDir = Self.bundledProjectSkillsDirectory() {
-            Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, using: fm)
+            Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, base: projectDir, using: fm)
         }
 
+        Self.removeLegacyASCSkillsClone(projectDir: projectDir, fileManager: fm)
+
+        guard !skillDirectories.isEmpty else { return }
+        let checkout = ascSkillsCheckout
         DispatchQueue.global(qos: .utility).async {
-            let repoURL = BlitzPaths.ascSkillsRepo
-
-            if fm.fileExists(atPath: repoDir.appendingPathComponent(".git").path) {
-                let pull = Process()
-                pull.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                pull.arguments = ["-C", repoDir.path, "pull", "--quiet", "--ff-only"]
-                pull.standardOutput = FileHandle.nullDevice
-                pull.standardError = FileHandle.nullDevice
-                try? pull.run()
-                pull.waitUntilExit()
-            } else {
-                let clone = Process()
-                clone.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                clone.arguments = ["clone", "--quiet", "--depth", "1", repoURL, repoDir.path]
-                clone.standardOutput = FileHandle.nullDevice
-                clone.standardError = FileHandle.nullDevice
-                try? clone.run()
-                clone.waitUntilExit()
-                guard clone.terminationStatus == 0 else {
-                    print("[ProjectAgentConfigService] Failed to clone asc-skills")
-                    return
-                }
+            do {
+                try checkout.ensure()
+                Self.syncSkillDirectories(from: checkout.skillsDirectory, into: skillDirectories, base: projectDir, using: fm)
+            } catch {
+                print("[ProjectAgentConfigService] asc skills \(checkout.commit) unavailable (\(error.localizedDescription)); keeping the project's current skills")
             }
-
-            let repoSkillsDir = repoDir.appendingPathComponent("skills")
-            Self.syncSkillDirectories(from: repoSkillsDir, into: skillDirectories, using: fm)
 
             if let bundledSkillsDir = Self.bundledProjectSkillsDirectory() {
-                Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, using: fm)
+                Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, base: projectDir, using: fm)
             }
-
-            let installedRoots = skillDirectories.map(\.path).joined(separator: ", ")
-            print("[ProjectAgentConfigService] Project skills installed in \(installedRoots)")
         }
+    }
+
+    /// Older Blitz versions kept a `git clone` of the asc skills repo in
+    /// `<project>/.claude/asc-skills`. Removes it when its `.git/config` names
+    /// only that remote; any other folder there is left alone.
+    @discardableResult
+    static func removeLegacyASCSkillsClone(projectDir: URL, fileManager fm: FileManager = .default) -> Bool {
+        let repoDir = projectDir.appendingPathComponent(".claude/asc-skills")
+        guard ProjectPathGuard.lexists(repoDir, fm),
+              ProjectPathGuard.isSafeToWrite(repoDir, under: projectDir, fileManager: fm),
+              ProjectPathGuard.isCloneOf(
+                ASCSkillsCheckout.legacyRemoteURLs,
+                gitDir: repoDir.appendingPathComponent(".git"),
+                fileManager: fm
+              )
+        else { return false }
+        return (try? fm.removeItem(at: repoDir)) != nil
     }
 
     private func projectSkillDirectories(projectDir: URL) -> [URL] {
@@ -580,9 +435,7 @@ struct ProjectAgentConfigService {
     }
 
     static func allBlitzMCPToolPermissions() -> [String] {
-        let macTools = blitzMacosToolNames().map { "mcp__blitz-macos__\($0)" }
-        let iphoneTools = blitzIphoneToolNames().map { "mcp__blitz-iphone__\($0)" }
-        return macTools + iphoneTools
+        blitzMacosToolNames().map { "mcp__blitz-macos__\($0)" }
     }
 
     private static func blitzMacosToolNames() -> [String] {
@@ -593,18 +446,19 @@ struct ProjectAgentConfigService {
         ["asc_set_credentials", "asc_web_auth"]
     }
 
-    private static func blitzIphoneToolNames() -> [String] {
-        [
-            "list_devices", "setup_device", "launch_app", "list_apps",
-            "get_screenshot", "scan_ui", "describe_screen", "device_action",
-            "device_actions", "get_execution_context",
-        ]
+    private static func allOpenCodeBlitzMCPPermissionKeys() -> [String] {
+        blitzMacosToolNames().map { "blitz-macos_\($0)" }
     }
 
-    private static func allOpenCodeBlitzMCPPermissionKeys() -> [String] {
-        let macTools = blitzMacosToolNames().map { "blitz-macos_\($0)" }
-        let iphoneTools = blitzIphoneToolNames().map { "blitz-iphone_\($0)" }
-        return macTools + iphoneTools
+    private static func writeJSON(_ object: [String: Any], to url: URL) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else {
+            return
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            print("[ProjectAgentConfigService] Failed to write \(url.lastPathComponent): \(error)")
+        }
     }
 
     private static func escapeTOMLString(_ value: String) -> String {
@@ -641,20 +495,25 @@ struct ProjectAgentConfigService {
         return nil
     }
 
-    private static func syncSkillDirectories(from sourceSkillsDir: URL, into destinations: [URL], using fm: FileManager) {
+    /// Replaces each skill folder from `sourceSkillsDir` in every destination.
+    /// With a `base`, a destination is skipped when a folder between `base` and
+    /// it is a symbolic link (checked again here because this runs later, in the background).
+    private static func syncSkillDirectories(from sourceSkillsDir: URL, into destinations: [URL], base: URL? = nil, using fm: FileManager) {
         guard let skillDirs = try? fm.contentsOfDirectory(
             at: sourceSkillsDir,
             includingPropertiesForKeys: [.isDirectoryKey]
         ) else { return }
 
         for destination in destinations {
+            if let base, !ProjectPathGuard.isSafeToWrite(destination, under: base, fileManager: fm) { continue }
             for srcSkillDir in skillDirs {
                 var isDir: ObjCBool = false
                 guard fm.fileExists(atPath: srcSkillDir.path, isDirectory: &isDir),
                       isDir.boolValue else { continue }
 
                 let destSkillDir = destination.appendingPathComponent(srcSkillDir.lastPathComponent)
-                if fm.fileExists(atPath: destSkillDir.path) {
+                // removeItem deletes a link itself, never what it points to.
+                if ProjectPathGuard.lexists(destSkillDir, fm) {
                     try? fm.removeItem(at: destSkillDir)
                 }
                 try? fm.copyItem(at: srcSkillDir, to: destSkillDir)

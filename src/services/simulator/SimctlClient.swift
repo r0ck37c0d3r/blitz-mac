@@ -51,9 +51,24 @@ struct SimctlClient: Sendable {
         _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "install", udid, appPath])
     }
 
-    /// Launch an app by bundle ID
-    func launch(udid: String, bundleId: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "launch", udid, bundleId])
+    /// Launch an app by bundle ID. With `relaunch`, a running copy is terminated
+    /// first. Returns simctl's output (`<bundle id>: <pid>`).
+    @discardableResult
+    func launch(udid: String, bundleId: String, relaunch: Bool = false) async throws -> String {
+        var arguments = ["simctl", "launch"]
+        if relaunch { arguments.append("--terminate-running-process") }
+        arguments += [udid, bundleId]
+        return try await ProcessRunner.run("xcrun", arguments: arguments)
+    }
+
+    /// Terminate a running app by bundle ID.
+    func terminate(udid: String, bundleId: String) async throws {
+        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "terminate", udid, bundleId])
+    }
+
+    /// `simctl listapps` output: an old-style (OpenStep) property list keyed by bundle id.
+    func listApps(udid: String) async throws -> String {
+        try await ProcessRunner.run("xcrun", arguments: ["simctl", "listapps", udid])
     }
 
     /// Take a screenshot

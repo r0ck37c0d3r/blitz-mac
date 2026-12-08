@@ -157,18 +157,7 @@ enum ReviewerAgentInstaller {
 
     /// True when `.git` is a directory whose config names only the old upstream remote.
     static func isLegacyClone(gitDir: URL, fileManager fm: FileManager) -> Bool {
-        var isDir: ObjCBool = false
-        guard !isSymlink(gitDir, fm),
-              fm.fileExists(atPath: gitDir.path, isDirectory: &isDir), isDir.boolValue,
-              let config = try? String(contentsOf: gitDir.appendingPathComponent("config"), encoding: .utf8)
-        else { return false }
-        let urls = config.split(whereSeparator: \.isNewline).compactMap { line -> String? in
-            let parts = line.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2,
-                  parts[0].trimmingCharacters(in: .whitespaces) == "url" else { return nil }
-            return parts[1].trimmingCharacters(in: .whitespaces)
-        }
-        return !urls.isEmpty && urls.allSatisfy { legacyRemoteURLs.contains($0) }
+        ProjectPathGuard.isCloneOf(legacyRemoteURLs, gitDir: gitDir, fileManager: fm)
     }
 
     /// Creates `.claude/agents/reviewer.md` when missing or a dangling link. A file or a
@@ -204,14 +193,14 @@ enum ReviewerAgentInstaller {
     }
 
     private static func lexists(_ url: URL, _ fm: FileManager) -> Bool {
-        (try? fm.attributesOfItem(atPath: url.path)) != nil
+        ProjectPathGuard.lexists(url, fm)
     }
 
     private static func isSymlink(_ url: URL, _ fm: FileManager) -> Bool {
-        (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
+        ProjectPathGuard.isSymlink(url, fm)
     }
 
     private static func isRegularFile(_ url: URL, _ fm: FileManager) -> Bool {
-        (try? fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeRegular
+        ProjectPathGuard.isRegularFile(url, fm)
     }
 }

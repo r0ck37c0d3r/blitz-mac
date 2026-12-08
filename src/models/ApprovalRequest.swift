@@ -9,6 +9,9 @@ struct ApprovalRequest: Identifiable {
 
     enum ToolCategory: String {
         case navigation, query
+        /// Simulator input and inspection (`device_*` tools). Agents call these
+        /// many times per task, so they never ask for approval.
+        case deviceInteraction
         case projectMutation
         case settingsMutation
         case simulatorControl
@@ -23,7 +26,7 @@ struct ApprovalRequest: Identifiable {
     /// Pass the permission toggles from SettingsService to avoid coupling to the singleton.
     func requiresApproval(permissionToggles: [String: Bool]) -> Bool {
         switch category {
-        case .navigation, .query: return false
+        case .navigation, .query, .deviceInteraction: return false
         default:
             // Toggle ON (true) = user has approved this category = no approval popup needed
             let approved = permissionToggles[category.rawValue] ?? false

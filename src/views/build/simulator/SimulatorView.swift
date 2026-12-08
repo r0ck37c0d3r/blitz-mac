@@ -7,7 +7,7 @@ struct SimulatorView: View {
     @Bindable var appState: AppState
 
     private var stream: SimulatorStreamManager { appState.simulatorStream }
-    @State private var deviceInteraction = DeviceInteractionService()
+    private var deviceInteraction: DeviceInteractionService { appState.deviceInteraction }
     @State private var keyMonitor: Any?
 
     /// Get the device config for the currently booted simulator

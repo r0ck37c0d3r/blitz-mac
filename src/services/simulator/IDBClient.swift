@@ -139,12 +139,12 @@ actor IDBClient {
 
     /// Describe the full UI hierarchy
     func describeAll(udid: String) async throws -> String {
-        try await runDirect(["ui", "describe-all", "--udid", udid])
+        try await runDirect(["ui", "describe-all", "--json", "--udid", udid])
     }
 
     /// Describe the element at a specific point
     func describePoint(udid: String, x: Int, y: Int) async throws -> String {
-        try await runDirect(["ui", "describe-point", "\(x)", "\(y)", "--udid", udid])
+        try await runDirect(["ui", "describe-point", "\(x)", "\(y)", "--json", "--udid", udid])
     }
 
     /// Take a screenshot

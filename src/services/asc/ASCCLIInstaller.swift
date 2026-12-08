@@ -49,6 +49,13 @@ struct ASCCLIRelease: Sendable, Equatable {
             ),
         ]
     )
+
+    /// Commit of https://github.com/rorkai/app-store-connect-cli-skills that
+    /// Blitz copies agent skills from (`ASCSkillsCheckout`). The skills call
+    /// the CLI, so bump this together with `pinned`: take the skills repo's
+    /// default-branch head (`git ls-remote <repo> HEAD`) when moving the CLI
+    /// pin. Full 40-character SHA. Set 2026-12-08 (head of main that day).
+    static let pinnedSkillsCommit = "945adb1c60371a792bf10c7fdc2c4dbae3d5795f"
 }
 
 /// Installs the pinned `asc` release at `~/.blitz/bin/asc-real`, where

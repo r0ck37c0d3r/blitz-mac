@@ -53,8 +53,6 @@ enum BlitzPaths {
     /// Local Unix socket used by the app-owned MCP executor.
     static var mcpSocket: URL { BlitzMCPTransportPaths.socket }
 
-    /// Local Unix datagram socket for live gesture visualization events.
-    static var gestureEventsSocket: URL { root.appendingPathComponent("gesture-events.sock") }
 
     /// Optional append-only mirror for gesture visualization events.
     static var gestureEventsJSONL: URL { root.appendingPathComponent("gesture-events.jsonl") }
@@ -75,8 +73,6 @@ enum BlitzPaths {
         root.appendingPathComponent("idb-companion/bin/idb_companion")
     }
 
-    /// Node.js runtime: ~/.blitz/node-runtime/bin/
-    static var nodeDir: URL { root.appendingPathComponent("node-runtime/bin") }
 
     /// Screenshots directory for a project: ~/.blitz/projects/{projectId}/.blitz/screenshots/
     static func screenshots(projectId: String) -> URL {
@@ -88,6 +84,9 @@ enum BlitzPaths {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/skills")
     }
+
+    /// Pinned checkouts of the asc skills repo: ~/.blitz/asc-skills/<sha>/ (`ASCSkillsCheckout`)
+    static var ascSkills: URL { root.appendingPathComponent("asc-skills") }
 
     /// App Store Connect CLI Skills repo URL
     static let ascSkillsRepo = "https://github.com/rorkai/app-store-connect-cli-skills.git"

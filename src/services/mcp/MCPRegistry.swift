@@ -109,6 +109,8 @@ enum MCPRegistry {
             required: ["udid"]
         ))
 
+        // -- Device (simulator interaction) --
+        tools.append(contentsOf: deviceTools())
 
         // -- Settings --
         tools.append(tool(
@@ -319,7 +321,7 @@ enum MCPRegistry {
                 "displayName": ["type": "string", "description": "User-facing display name (en-US localization)"],
                 "price": ["type": "string", "description": "Price in USD (e.g. \"0.99\", \"4.99\")"],
                 "description": ["type": "string", "description": "User-facing description (optional)"],
-                "screenshotPath": ["type": "string", "description": "Path to review screenshot (min 640x920px PNG/JPEG). Use blitz-iphone to take a screenshot of the IAP content in the simulator."]
+                "screenshotPath": ["type": "string", "description": "Path to review screenshot (min 640x920px PNG/JPEG). Use device_screenshot to capture the IAP content in the simulator."]
             ],
             required: ["productId", "name", "type", "displayName", "price", "screenshotPath"]
         ))
@@ -337,7 +339,7 @@ enum MCPRegistry {
                 ]],
                 "price": ["type": "string", "description": "Price in USD (e.g. \"4.99\")"],
                 "description": ["type": "string", "description": "User-facing description (optional)"],
-                "screenshotPath": ["type": "string", "description": "Path to review screenshot (min 640x920px PNG/JPEG). Use blitz-iphone to take a screenshot of the subscription content in the simulator."]
+                "screenshotPath": ["type": "string", "description": "Path to review screenshot (min 640x920px PNG/JPEG). Use device_screenshot to capture the subscription content in the simulator."]
             ],
             required: ["groupName", "productId", "name", "displayName", "duration", "price", "screenshotPath"]
         ))
@@ -411,6 +413,8 @@ enum MCPRegistry {
             return .query
         case "simulator_list_devices":
             return .query
+        case _ where DeviceToolRunner.toolNames.contains(toolName):
+            return .deviceInteraction
         case "settings_get":
             return .query
         case "get_blitz_screenshot", "get_tab_state", "get_rejection_feedback":
@@ -454,6 +458,148 @@ enum MCPRegistry {
         default:
             return .unknown
         }
+    }
+
+    // MARK: - Device tools
+
+    private static let udidProperty: [String: Any] = [
+        "type": "string",
+        "description": "Simulator UDID. Defaults to the simulator selected in Blitz (see simulator_list_devices / simulator_select_device).",
+    ]
+
+    private static let pointsNote = "Coordinates are iOS points from the top-left corner of the screen, as returned by device_describe_screen."
+
+    /// Properties of each action, shared by the single-action tools and device_run_actions.
+    private static func deviceActionProperties(_ action: String) -> [String: Any] {
+        switch action {
+        case "tap":
+            return [
+                "x": ["type": "number", "description": "X in points. Use with y."],
+                "y": ["type": "number", "description": "Y in points. Use with x."],
+                "label": ["type": "string", "description": "Tap the centre of the element with this accessibility label (exact, case-insensitive). Instead of x/y."],
+                "identifier": ["type": "string", "description": "Tap the centre of the element with this accessibility identifier. Instead of x/y."],
+                "duration": ["type": "number", "description": "Hold for this many seconds (0.05-10) for a long press. Omit for a normal tap."],
+            ]
+        case "swipe":
+            return [
+                "fromX": ["type": "number"], "fromY": ["type": "number"],
+                "toX": ["type": "number"], "toY": ["type": "number"],
+                "duration": ["type": "number", "description": "Seconds (0.05-10, default 0.3)."],
+            ]
+        case "type_text":
+            return ["text": ["type": "string", "description": "Text to type into the focused field."]]
+        case "press_button":
+            return ["button": ["type": "string", "enum": DeviceButton.allCases.map(\.rawValue)]]
+        case "press_key":
+            return [
+                "key": ["type": "string", "enum": DeviceKey.names],
+                "keycode": ["type": "integer", "description": "HID keyboard usage code, instead of key."],
+            ]
+        case "launch_app":
+            return [
+                "bundleId": ["type": "string", "description": "Bundle identifier, for example com.apple.Preferences."],
+                "relaunch": ["type": "boolean", "description": "Terminate a running copy first. Default false."],
+            ]
+        case "terminate_app":
+            return ["bundleId": ["type": "string", "description": "Bundle identifier."]]
+        case "wait":
+            return ["seconds": ["type": "number", "description": "Seconds to wait (0-30)."]]
+        default:
+            return [:]
+        }
+    }
+
+    private static func deviceTools() -> [[String: Any]] {
+        func withUDID(_ properties: [String: Any]) -> [String: Any] {
+            properties.merging(["udid": udidProperty]) { current, _ in current }
+        }
+        var batchItemProperties: [String: Any] = [
+            "action": ["type": "string", "enum": DeviceStep.actionNames],
+        ]
+        for action in DeviceStep.actionNames {
+            batchItemProperties.merge(deviceActionProperties(action)) { current, _ in current }
+        }
+        return [
+            tool(
+                name: "device_describe_screen",
+                description: "List the elements on the simulator screen: type, label, value, accessibility identifier, centre point and frame, one line each. \(pointsNote) Call this before tapping and after each step that changes the screen. Off-screen elements and unlabeled containers are left out.",
+                properties: withUDID([
+                    "query": ["type": "string", "description": "Only list elements whose label, value or identifier contains this text (case-insensitive)."],
+                    "interactiveOnly": ["type": "boolean", "description": "Only list buttons, fields, switches, cells and other controls. Default false."],
+                ]),
+                required: []
+            ),
+            tool(
+                name: "device_tap",
+                description: "Tap the simulator screen at a point, or on the element with a given accessibility label or identifier. Pass duration for a long press. \(pointsNote)",
+                properties: withUDID(deviceActionProperties("tap")),
+                required: []
+            ),
+            tool(
+                name: "device_swipe",
+                description: "Swipe on the simulator screen from one point to another. To scroll down, swipe upwards (fromY greater than toY). \(pointsNote)",
+                properties: withUDID(deviceActionProperties("swipe")),
+                required: ["fromX", "fromY", "toX", "toY"]
+            ),
+            tool(
+                name: "device_type_text",
+                description: "Type text into the focused field on the simulator. Tap the field first.",
+                properties: withUDID(deviceActionProperties("type_text")),
+                required: ["text"]
+            ),
+            tool(
+                name: "device_press_button",
+                description: "Press a hardware button on the simulator: home, lock, side_button, siri or apple_pay.",
+                properties: withUDID(deviceActionProperties("press_button")),
+                required: ["button"]
+            ),
+            tool(
+                name: "device_press_key",
+                description: "Press a keyboard key on the simulator, for example return to submit a field or delete to erase one character.",
+                properties: withUDID(deviceActionProperties("press_key")),
+                required: []
+            ),
+            tool(
+                name: "device_launch_app",
+                description: "Launch an installed app on the simulator by bundle identifier. Returns the process id.",
+                properties: withUDID(deviceActionProperties("launch_app")),
+                required: ["bundleId"]
+            ),
+            tool(
+                name: "device_terminate_app",
+                description: "Terminate a running app on the simulator by bundle identifier.",
+                properties: withUDID(deviceActionProperties("terminate_app")),
+                required: ["bundleId"]
+            ),
+            tool(
+                name: "device_list_apps",
+                description: "List the apps installed on the simulator: name and bundle identifier, user apps first.",
+                properties: withUDID([:]),
+                required: []
+            ),
+            tool(
+                name: "device_run_actions",
+                description: "Run several device actions in order in one call: tap, swipe, type_text, press_button, press_key, launch_app, terminate_app, wait. Each item takes the same fields as the matching device_* tool plus `action`. Stops at the first failure and reports which actions ran. Limits: \(DeviceBatchLimits.maxSteps) actions, \(Int(DeviceBatchLimits.maxExpectedSeconds)) s of waits and gestures in total. Set describeAfter to get the screen description at the end. \(pointsNote)",
+                properties: withUDID([
+                    "actions": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": batchItemProperties,
+                            "required": ["action"],
+                        ] as [String: Any],
+                    ] as [String: Any],
+                    "describeAfter": ["type": "boolean", "description": "After the actions, wait 0.5 s and append device_describe_screen output. Default false."],
+                ]),
+                required: ["actions"]
+            ),
+            tool(
+                name: "device_screenshot",
+                description: "Capture the simulator screen. Returns the path of the full-resolution PNG and a smaller copy of the image. Use the path for App Store screenshots and review attachments. Prefer device_describe_screen for finding elements.",
+                properties: withUDID([:]),
+                required: []
+            ),
+        ]
     }
 
     // MARK: - Helper

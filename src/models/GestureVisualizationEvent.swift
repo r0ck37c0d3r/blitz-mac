@@ -1,5 +1,9 @@
+import CoreGraphics
 import Foundation
 
+/// One gesture for the simulator touch overlay. Coordinates are in a
+/// `referenceWidth` x `referenceHeight` space (the device's screen in points
+/// when sent by the MCP device tools).
 struct GestureVisualizationEvent: Codable, Equatable, Identifiable, Sendable {
     struct Source: Codable, Equatable, Sendable {
         let client: String
@@ -83,11 +87,25 @@ struct GestureVisualizationEvent: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    static func decodeLiveEvent(from data: Data, decoder: JSONDecoder = JSONDecoder()) -> GestureVisualizationEvent? {
-        guard let event = try? decoder.decode(GestureVisualizationEvent.self, from: data),
-              event.validateForLiveRendering() else {
-            return nil
-        }
-        return event
+    static func tap(deviceId: String, x: Double, y: Double, durationMs: Double?, reference: CGSize, client: String = "blitz-macos") -> GestureVisualizationEvent {
+        GestureVisualizationEvent(
+            v: 1, id: UUID().uuidString, tsMs: Int64(Date().timeIntervalSince1970 * 1000),
+            source: Source(client: client, sessionId: nil),
+            target: Target(platform: "ios", deviceId: deviceId),
+            kind: .tap, x: x, y: y, x2: nil, y2: nil, durationMs: durationMs, scale: nil,
+            referenceWidth: Double(reference.width), referenceHeight: Double(reference.height),
+            actionCommand: "tap", actionIndex: nil, recordingId: nil
+        )
+    }
+
+    static func swipe(deviceId: String, fromX: Double, fromY: Double, toX: Double, toY: Double, durationMs: Double, reference: CGSize, client: String = "blitz-macos") -> GestureVisualizationEvent {
+        GestureVisualizationEvent(
+            v: 1, id: UUID().uuidString, tsMs: Int64(Date().timeIntervalSince1970 * 1000),
+            source: Source(client: client, sessionId: nil),
+            target: Target(platform: "ios", deviceId: deviceId),
+            kind: .swipe, x: fromX, y: fromY, x2: toX, y2: toY, durationMs: durationMs, scale: nil,
+            referenceWidth: Double(reference.width), referenceHeight: Double(reference.height),
+            actionCommand: "swipe", actionIndex: nil, recordingId: nil
+        )
     }
 }

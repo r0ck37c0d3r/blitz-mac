@@ -368,7 +368,7 @@ xcrun simctl launch $UDID bliz-test
 xcrun simctl io $UDID screenshot /tmp/screenshot_1.png
 ```
 
-**For navigating the app between screenshots:** Use Blitz's existing MCP device interaction tools (`device_action` tap/swipe) or simctl's input commands.
+**For navigating the app between screenshots:** Use Blitz's MCP device tools (`device_describe_screen`, `device_tap`, `device_swipe`, `device_run_actions`); `device_screenshot` captures the screen and returns the PNG path.
 
 ### Step 5.3: Upload Screenshots via ASC API
 

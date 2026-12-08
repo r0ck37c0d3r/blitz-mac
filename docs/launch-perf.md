@@ -49,5 +49,4 @@ Interpretation:
 ## Decisions Applied
 
 - `.app.zip` auto-updates no longer run `preinstall`.
-- Launch-time `updateIphoneMCP()` should not run on every launch.
-- `iphone-mcp` installation should happen in `postinstall`, with runtime config preferring the installed binary and falling back to `npx` only if needed.
+- `iphone-mcp` is gone: the `device_*` tools on `blitz-macos` replaced it, so nothing installs, updates or launches it.

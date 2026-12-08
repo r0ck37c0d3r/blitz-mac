@@ -238,6 +238,9 @@ actor MCPExecutor {
     }
 
     private func dispatchTool(name: String, arguments: [String: Any]) async throws -> [String: Any] {
+        if MCPRegistry.category(for: name) == .deviceInteraction {
+            return await executeDeviceTool(name: name, arguments: arguments)
+        }
         switch name {
         case "app_get_state":
             return try await executeAppGetState()

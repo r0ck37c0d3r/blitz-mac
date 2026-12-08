@@ -136,14 +136,34 @@ temporary folder, off by default:
 BLITZ_ASC_CLI_LIVE=1 swift test --filter ascCLIInstallerLiveDownload
 ```
 
+### Skills pin (`src/services/project/ASCSkillsCheckout.swift`)
+
+Project skills from https://github.com/rorkai/app-store-connect-cli-skills come
+from one commit, `ASCCLIRelease.pinnedSkillsCommit` (next to `pinned` in
+`ASCCLIInstaller.swift`). `ASCSkillsCheckout` keeps one checkout per user at
+`~/.blitz/asc-skills/<sha>/`: `git init` + `git fetch --depth 1 <repo> <sha>` +
+checkout of `FETCH_HEAD` in a staging folder, checked with `git rev-parse HEAD`,
+then renamed into place. A present checkout means no network. Installing a new
+pin deletes other `<sha>` folders there. On project open,
+`ProjectAgentConfigService.ensureProjectSkills` copies its `skills/*` into the
+project's `.claude/skills` and `.agents/skills`, then the bundled Blitz skills
+(which win on a name clash). If the fetch fails, the project keeps its current
+skills. Per-project `.claude/asc-skills` clones from older versions are removed
+when their `.git/config` names only the rorkai remote.
+
 ### Moving the pin
+
+Move the CLI and the skills pin together: the skills call the CLI.
 
 1. Take the two macOS binaries (`asc_<version>_macOS_arm64`,
    `asc_<version>_macOS_amd64`) and their SHA-256 lines from the release's
    checksums file on the
    [releases page](https://github.com/rorkai/App-Store-Connect-CLI/releases),
    and update `ASCCLIRelease.pinned`.
-2. Against the new binary, check:
+2. Set `ASCCLIRelease.pinnedSkillsCommit` to the skills repo's default-branch
+   head (`git ls-remote https://github.com/rorkai/app-store-connect-cli-skills.git HEAD`,
+   full 40-character SHA) and update the date in its comment.
+3. Against the new binary, check:
    - it reads the config `ASCAuthBridge.writeConfig` writes (`key_id`,
      `issuer_id`, `private_key_path`, `default_key_name`, `keys`) with
      `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN=1`;
@@ -158,8 +178,8 @@ BLITZ_ASC_CLI_LIVE=1 swift test --filter ascCLIInstallerLiveDownload
    - the CLI's upload deadlines still match the `cli*Seconds` constants in
      `BuildPipelineService` (see Upload timeouts);
    - every `asc ...` command in `src/resources/rules/blitz-rules.md`,
-     `src/resources/CLAUDE.md.template`, `src/resources/skills/` and
-     `.claude/skills/` against `asc <command> --help`.
+     `src/resources/CLAUDE.md.template`, `src/resources/skills/`, `.claude/skills/`
+     and the pinned skills checkout's `skills/` against `asc <command> --help`.
 
 Users get the new release on their next launch.
 

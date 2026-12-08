@@ -133,7 +133,9 @@ final class AppState {
     var projectManager = ProjectManager()
     var simulatorManager = SimulatorManager()
     var simulatorStream = SimulatorStreamManager()
-    var gestureVisualization = GestureVisualizationSocketService()
+    var gestureVisualization = GestureOverlayModel()
+    /// Shared by the simulator view and the MCP device tools (one idb shell).
+    let deviceInteraction = DeviceInteractionService()
     var settingsStore = SettingsService.shared
     var projectSetup = ProjectSetupManager()
     var ascManager = ASCManager()

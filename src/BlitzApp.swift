@@ -92,6 +92,7 @@ final class MCPBootstrap {
         guard !started else { return }
         started = true
 
+        RetiredFileCleanup.run()
         installMCPHelper()
         installASCEnvironment(settings: appState.settingsStore)
         installClaudeSkills()
