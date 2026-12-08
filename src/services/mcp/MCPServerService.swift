@@ -107,6 +107,7 @@ actor MCPServerService {
             if flags >= 0 {
                 _ = fcntl(clientFD, F_SETFL, flags & ~O_NONBLOCK)
             }
+            Self.disableSIGPIPE(on: clientFD)
 
             Task.detached { [weak self] in
                 await self?.handleConnection(clientFD)
@@ -157,6 +158,13 @@ actor MCPServerService {
         }
     }
 
+    /// A write to a client that already hung up (for example while a slow
+    /// tool ran) must fail with EPIPE, not raise SIGPIPE and kill Blitz.
+    static func disableSIGPIPE(on fd: Int32) {
+        var on: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+    }
+
     private func writeLine(_ line: String, to fd: Int32) throws {
         let data = Data((line + "\n").utf8)
         try data.withUnsafeBytes { rawBuffer in
@@ -167,6 +175,7 @@ actor MCPServerService {
                 let pointer = baseAddress.advanced(by: bytesWritten)
                 let result = Darwin.write(fd, pointer, rawBuffer.count - bytesWritten)
                 if result < 0 {
+                    if errno == EINTR { continue }
                     throw MCPError.writeFailed(code: errno)
                 }
                 bytesWritten += result

@@ -30,9 +30,18 @@ struct SimctlClient: Sendable {
             .sorted { ($0.name) < ($1.name) }
     }
 
+    /// Seconds a quick simctl command (list, launch, terminate, screenshot) may
+    /// take before it is stopped and reported as failed. Boot, shutdown and
+    /// install have no limit: they can legitimately take minutes.
+    static let quickCommandTimeout: TimeInterval = 30
+    /// `simctl launch` waits for the app to start; a first launch can be slow.
+    static let launchTimeout: TimeInterval = 60
+    /// CoreSimulator can take a while to start after a reboot.
+    static let listTimeout: TimeInterval = 60
+
     /// List all available simulators
     func listDevices() async throws -> [SimctlDevice] {
-        let result = try await ProcessRunner.run("xcrun", arguments: ["simctl", "list", "devices", "-j"])
+        let result = try await ProcessRunner.run("xcrun", arguments: ["simctl", "list", "devices", "-j"], timeout: Self.listTimeout)
         return try parseDeviceList(json: Data(result.utf8))
     }
 
@@ -58,71 +67,21 @@ struct SimctlClient: Sendable {
         var arguments = ["simctl", "launch"]
         if relaunch { arguments.append("--terminate-running-process") }
         arguments += [udid, bundleId]
-        return try await ProcessRunner.run("xcrun", arguments: arguments)
+        return try await ProcessRunner.run("xcrun", arguments: arguments, timeout: Self.launchTimeout)
     }
 
     /// Terminate a running app by bundle ID.
     func terminate(udid: String, bundleId: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "terminate", udid, bundleId])
+        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "terminate", udid, bundleId], timeout: Self.quickCommandTimeout)
     }
 
     /// `simctl listapps` output: an old-style (OpenStep) property list keyed by bundle id.
     func listApps(udid: String) async throws -> String {
-        try await ProcessRunner.run("xcrun", arguments: ["simctl", "listapps", udid])
+        try await ProcessRunner.run("xcrun", arguments: ["simctl", "listapps", udid], timeout: Self.quickCommandTimeout)
     }
 
     /// Take a screenshot
     func screenshot(udid: String, path: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "io", udid, "screenshot", path])
-    }
-
-    /// Send a tap event
-    func tap(udid: String, x: Double, y: Double) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: [
-            "simctl", "io", udid, "tap", "\(Int(x))", "\(Int(y))"
-        ])
-    }
-
-    /// Send a swipe event
-    func swipe(udid: String, fromX: Double, fromY: Double, toX: Double, toY: Double, duration: Double = 0.3) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: [
-            "simctl", "io", udid, "swipe",
-            "\(Int(fromX))", "\(Int(fromY))",
-            "\(Int(toX))", "\(Int(toY))",
-            "--duration", "\(duration)"
-        ])
-    }
-
-    /// Send a button press
-    func pressButton(udid: String, button: String) async throws {
-        // Map button names to simctl commands
-        switch button.lowercased() {
-        case "home":
-            _ = try await ProcessRunner.run("xcrun", arguments: [
-                "simctl", "io", udid, "sendkey", "home"
-            ])
-        case "lock", "side_button":
-            _ = try await ProcessRunner.run("xcrun", arguments: [
-                "simctl", "io", udid, "sendkey", "lock"
-            ])
-        default:
-            _ = try await ProcessRunner.run("xcrun", arguments: [
-                "simctl", "io", udid, "sendkey", button
-            ])
-        }
-    }
-
-    /// Input text into the simulator
-    func inputText(udid: String, text: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: [
-            "simctl", "io", udid, "input-text", text
-        ])
-    }
-
-    /// Open a URL in the simulator
-    func openURL(udid: String, url: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: [
-            "simctl", "openurl", udid, url
-        ])
+        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "io", udid, "screenshot", path], timeout: Self.quickCommandTimeout)
     }
 }

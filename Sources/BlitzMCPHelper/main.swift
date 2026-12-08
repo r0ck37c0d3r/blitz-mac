@@ -38,6 +38,9 @@ struct BlitzMCPHelper {
     }
 
     static func main() async {
+        // A closed stdout (the agent went away) or a socket the app closed must
+        // surface as a write error, not kill the helper with SIGPIPE.
+        signal(SIGPIPE, SIG_IGN)
         do {
             for try await line in FileHandle.standardInput.bytes.lines {
                 try handleLine(String(line))
@@ -117,6 +120,8 @@ struct BlitzMCPHelper {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw HelperError.socketCreateFailed }
         defer { Darwin.close(fd) }
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         var timeout = timeval(
             tv_sec: Int(responseTimeout.rounded(.up)),
@@ -243,6 +248,7 @@ struct BlitzMCPHelper {
                 let nextPointer = baseAddress.advanced(by: bytesWritten)
                 let result = Darwin.write(fd, nextPointer, rawBuffer.count - bytesWritten)
                 if result < 0 {
+                    if errno == EINTR { continue }
                     throw HelperError.writeFailed
                 }
                 bytesWritten += result

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -137,6 +138,26 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     #expect(!MCPExecutor.isSimulatorUDID("00008110-001A2B3C4D5E801E"))
 }
 
+@Test func lowercaseSimulatorUDIDsAreNormalizedToUppercase() {
+    #expect(MCPExecutor.normalizedSimulatorUDID("6a1f0c2e-3b4d-4e5f-8a9b-0c1d2e3f4a5b") == "6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B")
+    #expect(MCPExecutor.normalizedSimulatorUDID("6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B") == "6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B")
+    #expect(MCPExecutor.normalizedSimulatorUDID("00008110-001A2B3C4D5E801E") == nil)
+}
+
+@Test func writingToAHungUpMCPClientFailsWithEPIPEInsteadOfSIGPIPE() {
+    var fds: [Int32] = [0, 0]
+    #expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+    MCPServerService.disableSIGPIPE(on: fds[0])
+    Darwin.close(fds[1])
+    let byte: UInt8 = 0x41
+    let result = withUnsafePointer(to: byte) { Darwin.write(fds[0], $0, 1) }
+    let code = errno
+    Darwin.close(fds[0])
+    // Without SO_NOSIGPIPE this write would raise SIGPIPE and end the test process.
+    #expect(result == -1)
+    #expect(code == EPIPE)
+}
+
 @Test func serverVersionFallsBackWithoutABundleVersion() throws {
     let bundle = try #require(Bundle(path: FileManager.default.temporaryDirectory.path))
     #expect(MCPServerService.serverVersion(bundle: bundle) == "0.0.0")
@@ -161,6 +182,7 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     }
 
     #expect(try DeviceStep.parse(action: "type_text", ["text": "hello"]) == .typeText("hello"))
+    #expect(throws: DeviceStep.ParseError.self) { try DeviceStep.parse(action: "type_text", ["text": "café"]) }
     #expect(try DeviceStep.parse(action: "press_button", ["button": "HOME"]) == .pressButton(.home))
     #expect(throws: DeviceStep.ParseError.self) { try DeviceStep.parse(action: "press_button", ["button": "volume_up"]) }
     #expect(try DeviceStep.parse(action: "press_key", ["key": "return"]) == .pressKey(keycode: 40, name: "return"))
@@ -205,12 +227,17 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
 
 @Test func accessibilityTargetLookup() throws {
     let elements = try AccessibilityElement.parseList(describeFixture)
-    let byLabel = try #require(AccessibilitySummary.findTarget(.label("sign in"), in: elements, fallbackScreen: nil))
-    #expect(byLabel.element.center == CGPoint(x: 196.5, y: 422))
-    #expect(byLabel.matchCount == 2)
-    let byID = try #require(AccessibilitySummary.findTarget(.identifier("signInButton"), in: elements, fallbackScreen: nil))
-    #expect(byID.element.type == "Button")
-    #expect(AccessibilitySummary.findTarget(.label("Nope"), in: elements, fallbackScreen: nil) == nil)
+    guard case .found(let byLabel, let labelMatches) = AccessibilitySummary.findTarget(.label("sign in"), in: elements, fallbackScreen: nil) else {
+        Issue.record("label lookup failed"); return
+    }
+    #expect(byLabel.center == CGPoint(x: 196.5, y: 422))
+    #expect(labelMatches == 2)
+    guard case .found(let byID, _) = AccessibilitySummary.findTarget(.identifier("signInButton"), in: elements, fallbackScreen: nil) else {
+        Issue.record("identifier lookup failed"); return
+    }
+    #expect(byID.type == "Button")
+    #expect(AccessibilitySummary.findTarget(.label("Nope"), in: elements, fallbackScreen: nil) == .notFound)
+    #expect(AccessibilitySummary.findTarget(.label("Terms"), in: elements, fallbackScreen: nil) == .offScreen(matchCount: 1))
     #expect(throws: DeviceStep.ParseError.self) { try AccessibilityElement.parseList("idb: error") }
 }
 
@@ -355,4 +382,83 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     #expect(text(of: apps).contains("Demo — com.example.demo"))
     let terminate = await runner.run(tool: "device_terminate_app", arguments: ["bundleId": "com.example.demo"], target: target)
     #expect(text(of: terminate) == "Terminated com.example.demo")
+}
+
+// MARK: - Typing
+
+@Test func idbTextCommandsQuoteForShlexAndSendNewlinesAsKeys() throws {
+    func lines(_ text: String) throws -> [String] { try IDBTextInput.commands(for: text).map(\.line) }
+
+    // Inside single quotes shlex keeps everything literal; a quote is closed, escaped, reopened.
+    #expect(try lines(#"a'b"c\d $x"#) == [#"ui text --json -- 'a'\''b"c\d $x'"#])
+    // Text starting with a dash follows `--`, so idb's argparse does not read it as an option.
+    #expect(try lines("-v --json") == ["ui text --json -- '-v --json'"])
+    #expect(try lines("line1\nline2\tx") == [
+        "ui text --json -- 'line1'", "ui key 40 --json",
+        "ui text --json -- 'line2'", "ui key 43 --json",
+        "ui text --json -- 'x'",
+    ])
+    #expect(try lines("a\r\nb\n\n") == [
+        "ui text --json -- 'a'", "ui key 40 --json", "ui text --json -- 'b'", "ui key 40 --json", "ui key 40 --json",
+    ])
+    #expect(try IDBTextInput.commands(for: "hello").first?.expectedSeconds == 0.5)
+    #expect(throws: IDBTextInput.UnsupportedCharacter.self) { try IDBTextInput.commands(for: "ok 👍") }
+    #expect(throws: IDBTextInput.UnsupportedCharacter.self) { try IDBTextInput.commands(for: "\u{7}") }
+}
+
+@Test func typeTextIsCappedLikeABatch() async {
+    let backend = FakeBackend()
+    let runner = makeRunner(backend, GestureLog())
+    let tooLong = await runner.run(tool: "device_type_text", arguments: ["text": String(repeating: "a", count: DeviceToolRunner.maxTypedCharacters + 1)], target: target)
+    #expect(isError(tooLong))
+    #expect(text(of: tooLong).contains("at most \(DeviceToolRunner.maxTypedCharacters) characters"))
+    #expect(await backend.calls.isEmpty)
+
+    let atLimit = await runner.run(tool: "device_type_text", arguments: ["text": String(repeating: "a", count: DeviceToolRunner.maxTypedCharacters)], target: target)
+    #expect(!isError(atLimit))
+    #expect(DeviceToolRunner.maxTypedCharacters == 600)
+}
+
+// MARK: - Taps on elements
+
+@Test func tapByLabelRefusesOffScreenElements() async {
+    let backend = FakeBackend()
+    let result = await makeRunner(backend, GestureLog()).run(tool: "device_tap", arguments: ["label": "Terms"], target: target)
+    #expect(isError(result))
+    #expect(text(of: result).contains("off screen"))
+    #expect(await backend.calls == ["describe"], "nothing is tapped")
+}
+
+@Test func tapOnADisabledElementSaysSo() async {
+    let backend = FakeBackend()
+    let result = await makeRunner(backend, GestureLog()).run(tool: "device_tap", arguments: ["label": "Delete"], target: target)
+    #expect(!isError(result))
+    #expect(text(of: result).contains("(disabled"))
+    #expect(await backend.calls == ["describe", "tap 60 620"])
+}
+
+// MARK: - Screenshot scale
+
+@Test func screenshotCopyIsOnePixelPerPoint() throws {
+    // @3x portrait, @3x landscape, @2x, unknown model.
+    #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 1179, height: 2556), screenPoints: CGSize(width: 393, height: 852)) == (852, true))
+    #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 2556, height: 1179), screenPoints: CGSize(width: 393, height: 852)) == (852, true))
+    #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 750, height: 1334), screenPoints: CGSize(width: 375, height: 667)) == (667, true))
+    #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 750, height: 1334), screenPoints: nil) == (445, false))
+
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("blitz-scale-test-\(UUID().uuidString).png")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let context = try #require(CGContext(
+        data: nil, width: 750, height: 1334, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ))
+    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 750, height: 1334))
+    let image = try #require(context.makeImage())
+    let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+    try png.write(to: url)
+
+    let scaled = try #require(DeviceToolRunner.scaledScreenshot(atPath: url.path, screenPoints: CGSize(width: 375, height: 667)))
+    #expect(scaled.width == 375 && scaled.height == 667)
+    #expect(scaled.onePixelPerPoint)
 }

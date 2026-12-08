@@ -73,7 +73,7 @@ enum DeviceStep: Equatable, Sendable {
         switch self {
         case .tap(_, let duration): return duration ?? 0
         case .swipe(_, _, _, _, let duration): return duration
-        case .typeText(let text): return Double(text.count) * 0.1
+        case .typeText(let text): return Double(text.count) * IDBTextInput.secondsPerCharacter
         case .wait(let seconds): return seconds
         case .pressButton, .pressKey, .launchApp, .terminateApp: return 0
         }
@@ -110,6 +110,11 @@ enum DeviceStep: Equatable, Sendable {
         case "type_text":
             guard let text = args["text"] as? String, !text.isEmpty else {
                 throw ParseError(message: "type_text: text is required")
+            }
+            do {
+                _ = try IDBTextInput.commands(for: text)
+            } catch {
+                throw ParseError(message: "type_text: \(error.localizedDescription)")
             }
             return .typeText(text)
 
@@ -362,26 +367,35 @@ enum AccessibilitySummary {
         return parts.joined(separator: " ")
     }
 
+    /// Result of looking up a `device_tap` label or identifier.
+    enum TargetLookup: Equatable {
+        /// The element to tap and how many elements matched in total.
+        case found(AccessibilityElement, matchCount: Int)
+        /// Elements match, but none has its centre on screen.
+        case offScreen(matchCount: Int)
+        case notFound
+    }
+
     /// The element `device_tap` should hit for a label or identifier: exact,
-    /// case-insensitive match; on-screen elements first, interactive ones before others.
-    static func findTarget(_ target: DeviceTapTarget, in elements: [AccessibilityElement], fallbackScreen: CGSize?) -> (element: AccessibilityElement, matchCount: Int)? {
+    /// case-insensitive match among elements whose centre is on screen,
+    /// interactive ones before others. Off-screen matches are never tapped.
+    static func findTarget(_ target: DeviceTapTarget, in elements: [AccessibilityElement], fallbackScreen: CGSize?) -> TargetLookup {
         let candidates: [AccessibilityElement]
         switch target {
-        case .point: return nil
+        case .point: return .notFound
         case .label(let label):
             candidates = elements.filter { $0.type != "Application" && $0.label?.caseInsensitiveCompare(label) == .orderedSame }
         case .identifier(let id):
             candidates = elements.filter { $0.type != "Application" && $0.identifier == id }
         }
-        guard !candidates.isEmpty else { return nil }
+        guard !candidates.isEmpty else { return .notFound }
         let screen = screenSize(of: elements, fallback: fallbackScreen)
         let onScreen = candidates.filter {
             let c = $0.center
             return c.x >= 0 && c.y >= 0 && c.x <= screen.width && c.y <= screen.height
         }
-        let pool = onScreen.isEmpty ? candidates : onScreen
-        let best = pool.first(where: \.isInteractive) ?? pool[0]
-        return (best, candidates.count)
+        guard let first = onScreen.first else { return .offScreen(matchCount: candidates.count) }
+        return .found(onScreen.first(where: \.isInteractive) ?? first, matchCount: candidates.count)
     }
 
     private static func truncate(_ text: String, limit: Int = 80) -> String {

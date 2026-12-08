@@ -1,10 +1,13 @@
 import Foundation
 
-/// Protocol for interacting with idb (iOS Development Bridge)
-/// Uses a persistent `idb shell` process for low-latency command execution
+/// Talks to idb (iOS Development Bridge). Gestures, keys and text go through
+/// one persistent `idb shell` per simulator for low latency; the accessibility
+/// tree comes from a one-shot `idb ui describe-all`.
 actor IDBClient {
-    private var shell: IDBShellSession?
-    private var udid: String?
+    /// One shell per simulator udid. The actor is re-entrant across `await`, so
+    /// commands for different simulators can be in flight at once; each keeps
+    /// its own shell instead of replacing a shared one mid-command.
+    private var shells: [String: IDBShellSession] = [:]
 
     init() {}
 
@@ -36,15 +39,16 @@ actor IDBClient {
 
     /// Seconds to wait for a shell command's answer, on top of any gesture duration.
     private static let baseTimeout: Double = 15
+    /// Seconds a one-shot idb command (describe-all) may take before it is stopped.
+    static let directTimeout: TimeInterval = 25
 
     /// Return a running shell for the given UDID, starting one if needed
     private func ensureShell(udid: String) throws -> IDBShellSession {
-        if self.udid == udid, let shell, shell.isRunning {
+        if let shell = shells[udid], shell.isRunning {
             return shell
         }
-
-        shell?.terminate()
-        shell = nil
+        // Forget shells that have exited (timed out, simulator shut down).
+        shells = shells.filter { $0.value.isRunning }
 
         var args: [String] = []
         if let companionPath = Self.companionPath {
@@ -53,8 +57,7 @@ actor IDBClient {
         args.append(contentsOf: ["shell", "--no-prompt", "--udid", udid])
 
         let session = try IDBShellSession(executable: Self.idbPath, arguments: args)
-        self.shell = session
-        self.udid = udid
+        shells[udid] = session
         return session
     }
 
@@ -72,7 +75,7 @@ actor IDBClient {
             args.append(contentsOf: ["--companion-path", companionPath])
         }
         args.append(contentsOf: arguments)
-        return try await ProcessRunner.run(Self.idbPath, arguments: args)
+        return try await ProcessRunner.run(Self.idbPath, arguments: args, timeout: Self.directTimeout)
     }
 
     // MARK: - Device Actions (via persistent shell for speed)
@@ -100,18 +103,12 @@ actor IDBClient {
         try await runInShell(udid: udid, command: cmd, extraTimeout: duration ?? 0)
     }
 
-    /// Input text
+    /// Type text. Newlines become Return presses and tabs Tab presses; see
+    /// `IDBTextInput`. Throws before sending anything if a character cannot be typed.
     func inputText(udid: String, text: String) async throws {
-        // Manually JSON-encode the string — JSONSerialization rejects bare strings
-        // without .fragmentsAllowed, which isn't available on all targets.
-        let escaped = text
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\"", with: "\\\"")
-            .replacingOccurrences(of: "\n", with: "\\n")
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\t", with: "\\t")
-        // idb types one character at a time; allow for long strings.
-        try await runInShell(udid: udid, command: "ui text \"\(escaped)\" --json", extraTimeout: Double(text.count) * 0.1)
+        for command in try IDBTextInput.commands(for: text) {
+            try await runInShell(udid: udid, command: command.line, extraTimeout: command.expectedSeconds)
+        }
     }
 
     /// Press a button (HOME, LOCK, etc.)
@@ -129,33 +126,79 @@ actor IDBClient {
         try await runInShell(udid: udid, command: cmd, extraTimeout: duration ?? 0)
     }
 
-    /// Press a sequence of keys
-    func pressKeySequence(udid: String, keys: [Int]) async throws {
-        let keyStr = keys.map { String($0) }.joined(separator: " ")
-        try await runInShell(udid: udid, command: "ui key-sequence \(keyStr) --json", extraTimeout: Double(keys.count) * 0.1)
-    }
-
     // MARK: - Direct commands (less latency-sensitive)
 
     /// Describe the full UI hierarchy
     func describeAll(udid: String) async throws -> String {
         try await runDirect(["ui", "describe-all", "--json", "--udid", udid])
     }
+}
 
-    /// Describe the element at a specific point
-    func describePoint(udid: String, x: Int, y: Int) async throws -> String {
-        try await runDirect(["ui", "describe-point", "\(x)", "\(y)", "--json", "--udid", udid])
+/// Builds the `idb shell` command lines that type a string.
+///
+/// idb's shell splits each line with Python `shlex.split` (POSIX mode) and
+/// parses it with argparse; `idb ui text` then maps every character through
+/// its US keyboard table (`idb/common/hid.py` `KEY_MAP`), which holds printable
+/// ASCII and `\n` only. A character outside that table raises a plain Python
+/// exception that ends the shell, so such text is rejected up front. A line
+/// cannot carry a newline, so newlines are sent as Return (`ui key 40`) and
+/// tabs as Tab (`ui key 43`) between text segments. The text is single-quoted
+/// (nothing is special inside single quotes) and placed after `--`, so text
+/// starting with `-` is not read as an option.
+enum IDBTextInput {
+    struct Command: Equatable {
+        let line: String
+        /// Seconds idb takes to type it (about 0.1 s per character).
+        let expectedSeconds: Double
     }
 
-    /// Take a screenshot
-    func screenshot(udid: String, path: String) async throws {
-        _ = try await runDirect(["screenshot", "--udid", udid, path])
+    struct UnsupportedCharacter: Error, LocalizedError, Equatable {
+        let character: Character
+
+        var errorDescription: String? {
+            let scalars = character.unicodeScalars.map { String(format: "U+%04X", $0.value) }.joined(separator: " ")
+            return "Cannot type \"\(character)\" (\(scalars)): the simulator keyboard input supports printable ASCII characters, newline and tab only. Nothing was typed."
+        }
     }
 
-    /// Shutdown the shell when done
-    func shutdown() {
-        shell?.terminate()
-        shell = nil
-        udid = nil
+    static let returnKey = 40
+    static let tabKey = 43
+    static let secondsPerCharacter = 0.1
+
+    static func commands(for text: String) throws -> [Command] {
+        var commands: [Command] = []
+        var segment = ""
+
+        func flush() {
+            guard !segment.isEmpty else { return }
+            commands.append(Command(
+                line: "ui text --json -- \(quote(segment))",
+                expectedSeconds: Double(segment.count) * secondsPerCharacter
+            ))
+            segment = ""
+        }
+
+        for character in text {
+            switch character {
+            case "\n", "\r\n", "\r":
+                flush()
+                commands.append(Command(line: "ui key \(returnKey) --json", expectedSeconds: 0))
+            case "\t":
+                flush()
+                commands.append(Command(line: "ui key \(tabKey) --json", expectedSeconds: 0))
+            default:
+                guard character.unicodeScalars.allSatisfy({ (0x20...0x7E).contains($0.value) }) else {
+                    throw UnsupportedCharacter(character: character)
+                }
+                segment.append(character)
+            }
+        }
+        flush()
+        return commands
+    }
+
+    /// POSIX shell single-quoting, as Python's `shlex.quote` does it.
+    static func quote(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

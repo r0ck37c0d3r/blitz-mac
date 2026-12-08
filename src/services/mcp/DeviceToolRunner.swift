@@ -49,7 +49,7 @@ struct LiveDeviceToolBackend: DeviceToolBackend {
     }
 
     func describeAll(udid: String) async throws -> String {
-        try await interaction.execute(.describeAll(), udid: udid) ?? ""
+        try await interaction.execute(.describeAll, udid: udid) ?? ""
     }
 
     func launchApp(udid: String, bundleId: String, relaunch: Bool) async throws -> String {
@@ -99,6 +99,9 @@ struct DeviceToolRunner: Sendable {
         "device_launch_app": "launch_app", "device_terminate_app": "terminate_app",
     ]
 
+    /// Longest text one `device_type_text` call types (idb takes about 0.1 s per character).
+    static let maxTypedCharacters = Int(DeviceBatchLimits.maxExpectedSeconds / IDBTextInput.secondsPerCharacter)
+
     func run(tool name: String, arguments: [String: Any], target: DeviceTarget) async -> [String: Any] {
         do {
             switch name {
@@ -115,6 +118,10 @@ struct DeviceToolRunner: Sendable {
                     return error("Unknown device tool: \(name)")
                 }
                 let step = try DeviceStep.parse(action: action, arguments)
+                // Same limit as a batch: the stdio helper gives up on a call after 300 s.
+                guard step.expectedSeconds <= DeviceBatchLimits.maxExpectedSeconds else {
+                    return error("The \(step.name) action takes about \(Int(step.expectedSeconds)) s; the limit is \(Int(DeviceBatchLimits.maxExpectedSeconds)) s per call. Type at most \(Self.maxTypedCharacters) characters per call. Nothing was typed.")
+                }
                 return text(try await perform(step, target: target))
             }
         } catch {
@@ -176,19 +183,24 @@ struct DeviceToolRunner: Sendable {
     private func resolve(_ tapTarget: DeviceTapTarget, target: DeviceTarget) async throws -> (Double, Double, String) {
         if case .point(let x, let y) = tapTarget { return (x, y, "") }
         let elements = try AccessibilityElement.parseList(try await backend.describeAll(udid: target.udid))
-        guard let match = AccessibilitySummary.findTarget(tapTarget, in: elements, fallbackScreen: target.screenPoints) else {
-            let what: String
-            switch tapTarget {
-            case .label(let label): what = "label \"\(label)\""
-            case .identifier(let id): what = "identifier \"\(id)\""
-            case .point: what = "point"
-            }
-            throw DeviceStep.ParseError(message: "No element with \(what) on screen. Call device_describe_screen to see the elements.")
+        let what: String
+        switch tapTarget {
+        case .label(let label): what = "label \"\(label)\""
+        case .identifier(let id): what = "identifier \"\(id)\""
+        case .point: what = "point"
         }
-        let c = match.element.center
-        var note = " on \(AccessibilitySummary.line(for: match.element))"
-        if match.matchCount > 1 { note += " (first of \(match.matchCount) matches)" }
-        return (Double(c.x), Double(c.y), note)
+        switch AccessibilitySummary.findTarget(tapTarget, in: elements, fallbackScreen: target.screenPoints) {
+        case .notFound:
+            throw DeviceStep.ParseError(message: "No element with \(what) on screen. Call device_describe_screen to see the elements.")
+        case .offScreen(let count):
+            throw DeviceStep.ParseError(message: "The element with \(what) is off screen (\(count) match(es), none visible); scroll it into view with device_swipe first. Nothing was tapped.")
+        case .found(let element, let matchCount):
+            let c = element.center
+            var note = " on \(AccessibilitySummary.line(for: element))"
+            if matchCount > 1 { note += " (first of \(matchCount) matches)" }
+            if !element.enabled { note += " (disabled: the tap may have had no effect)" }
+            return (Double(c.x), Double(c.y), note)
+        }
     }
 
     // MARK: - Describe
@@ -259,30 +271,51 @@ struct DeviceToolRunner: Sendable {
     // MARK: - Screenshot
 
     /// Saves a PNG of the simulator screen and returns its path plus a copy
-    /// scaled to about one pixel per point, small enough for an agent to view.
+    /// scaled to one pixel per point when the screen size in points is known
+    /// (to a third of the pixels otherwise), small enough for an agent to view.
     private func screenshot(target: DeviceTarget) async throws -> [String: Any] {
         let stamp = Int(now().timeIntervalSince1970 * 1000)
         let path = screenshotDirectory.appendingPathComponent("blitz-device-screenshot-\(stamp).png").path
         try await backend.screenshot(udid: target.udid, to: path)
-        var content: [[String: Any]] = [["type": "text", "text": path]]
-        if let png = Self.scaledPNG(atPath: path, divisor: 3) {
-            content.append(["type": "image", "data": png.base64EncodedString(), "mimeType": "image/png"])
+        guard let scaled = Self.scaledScreenshot(atPath: path, screenPoints: target.screenPoints) else {
+            return ["content": [["type": "text", "text": path]]]
         }
-        return ["content": content]
+        let size = "\(scaled.width)x\(scaled.height) pixels"
+        let note = scaled.onePixelPerPoint
+            ? "Image: \(size), one pixel per iOS point; a pixel position is the point device_tap takes."
+            : "Image: \(size), a third of the screenshot's pixels; the simulator's size in points is unknown, so use device_describe_screen for coordinates."
+        return ["content": [
+            ["type": "text", "text": "\(path)\n\(note)"],
+            ["type": "image", "data": scaled.png.base64EncodedString(), "mimeType": "image/png"],
+        ]]
     }
 
-    static func scaledPNG(atPath path: String, divisor: Int) -> Data? {
+    /// Long side, in pixels, of the copy of a screenshot `pixelSize` big that
+    /// gives one pixel per point on a screen `screenPoints` big (either
+    /// orientation), or a third of the pixels when the point size is unknown.
+    static func scaledLongSide(pixelSize: CGSize, screenPoints: CGSize?) -> (pixels: Int, onePixelPerPoint: Bool) {
+        let pixelLong = max(pixelSize.width, pixelSize.height)
+        if let screenPoints, screenPoints.width > 0, screenPoints.height > 0 {
+            let pointLong = max(screenPoints.width, screenPoints.height)
+            return (max(Int(min(pointLong, pixelLong).rounded()), 1), true)
+        }
+        return (max(Int((pixelLong / 3).rounded()), 1), false)
+    }
+
+    static func scaledScreenshot(atPath path: String, screenPoints: CGSize?) -> (png: Data, width: Int, height: Int, onePixelPerPoint: Bool)? {
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        let target = scaledLongSide(pixelSize: CGSize(width: width, height: height), screenPoints: screenPoints)
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: max(max(width, height) / max(divisor, 1), 1),
+            kCGImageSourceThumbnailMaxPixelSize: target.pixels,
             kCGImageSourceCreateThumbnailWithTransform: true,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return nil }
+        return (png, image.width, image.height, target.onePixelPerPoint)
     }
 
     // MARK: - Results

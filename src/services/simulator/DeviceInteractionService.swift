@@ -3,7 +3,8 @@ import os
 
 private let logger = Logger(subsystem: "com.blitz.macos", category: "DeviceInteraction")
 
-/// Handles device interactions (tap, swipe, text, button, key) via idb/WDA
+/// Handles simulator interactions (tap, swipe, text, button, key, accessibility
+/// tree) via idb. One instance, shared by the simulator view and the MCP tools.
 actor DeviceInteractionService {
     private let idb = IDBClient()
 
@@ -31,7 +32,7 @@ actor DeviceInteractionService {
             try await idb.swipe(udid: udid, fromX: fromX, fromY: fromY, toX: toX, toY: toY, duration: duration, delta: delta.map { Int($0) })
             return nil
 
-        case .button(let buttonType, _):
+        case .button(let buttonType):
             try await idb.pressButton(udid: udid, button: buttonType.rawValue)
             return nil
 
@@ -39,40 +40,12 @@ actor DeviceInteractionService {
             try await idb.inputText(udid: udid, text: text)
             return nil
 
-        case .key(let keyInput, let duration):
-            switch keyInput {
-            case .keycode(let code):
-                try await idb.pressKey(udid: udid, keycode: code, duration: duration)
-            case .character(let char):
-                try await idb.inputText(udid: udid, text: char)
-            }
-            return nil
-
-        case .keySequence(let keys):
-            var keycodes: [Int] = []
-            for key in keys {
-                switch key {
-                case .keycode(let code):
-                    keycodes.append(code)
-                case .character(let char):
-                    // Flush any accumulated keycodes first
-                    if !keycodes.isEmpty {
-                        try await idb.pressKeySequence(udid: udid, keys: keycodes)
-                        keycodes = []
-                    }
-                    try await idb.inputText(udid: udid, text: char)
-                }
-            }
-            if !keycodes.isEmpty {
-                try await idb.pressKeySequence(udid: udid, keys: keycodes)
-            }
+        case .key(.keycode(let keycode), let duration):
+            try await idb.pressKey(udid: udid, keycode: keycode, duration: duration)
             return nil
 
         case .describeAll:
             return try await idb.describeAll(udid: udid)
-
-        case .describePoint(let x, let y, _):
-            return try await idb.describePoint(udid: udid, x: Int(x), y: Int(y))
         }
     }
 }

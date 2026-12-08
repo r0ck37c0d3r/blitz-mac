@@ -183,7 +183,7 @@ enum MCPRegistry {
         // -- ASC Form Tools --
         tools.append(tool(
             name: "asc_fill_form",
-            description: "Fill one or more App Store Connect form fields. Navigates to the tab automatically if auto-nav is enabled. For `appInformation`, pass locale to target a specific localization safely. Legacy tabs `storeListing` and `appDetails` are still accepted. See CLAUDE.md for complete field reference.",
+            description: "Fill one or more App Store Connect form fields. Navigates to the tab automatically if auto-nav is enabled. For `appInformation`, pass locale to target a specific localization safely. Legacy tabs `storeListing` and `appDetails` are still accepted. See the Blitz rules file (.claude/rules/blitz.md) for the complete field reference.",
             properties: [
                 "tab": ["type": "string", "description": "Target form tab", "enum": [
                     "appInformation", "storeListing", "appDetails", "monetization", "review.ageRating", "review.contact", "settings.bundleId"
@@ -476,8 +476,8 @@ enum MCPRegistry {
             return [
                 "x": ["type": "number", "description": "X in points. Use with y."],
                 "y": ["type": "number", "description": "Y in points. Use with x."],
-                "label": ["type": "string", "description": "Tap the centre of the element with this accessibility label (exact, case-insensitive). Instead of x/y."],
-                "identifier": ["type": "string", "description": "Tap the centre of the element with this accessibility identifier. Instead of x/y."],
+                "label": ["type": "string", "description": "Tap the centre of the on-screen element with this accessibility label (exact, case-insensitive). Instead of x/y."],
+                "identifier": ["type": "string", "description": "Tap the centre of the on-screen element with this accessibility identifier. Instead of x/y."],
                 "duration": ["type": "number", "description": "Hold for this many seconds (0.05-10) for a long press. Omit for a normal tap."],
             ]
         case "swipe":
@@ -543,7 +543,7 @@ enum MCPRegistry {
             ),
             tool(
                 name: "device_type_text",
-                description: "Type text into the focused field on the simulator. Tap the field first.",
+                description: "Type text into the focused field on the simulator. Tap the field first. Supports printable ASCII characters; a newline presses return and a tab presses tab. Typing takes about 0.1 s per character, so one call takes at most \(DeviceToolRunner.maxTypedCharacters) characters.",
                 properties: withUDID(deviceActionProperties("type_text")),
                 required: ["text"]
             ),
@@ -595,7 +595,7 @@ enum MCPRegistry {
             ),
             tool(
                 name: "device_screenshot",
-                description: "Capture the simulator screen. Returns the path of the full-resolution PNG and a smaller copy of the image. Use the path for App Store screenshots and review attachments. Prefer device_describe_screen for finding elements.",
+                description: "Capture the simulator screen. Returns the path of the full-resolution PNG and a copy of the image scaled to one pixel per iOS point when Blitz knows the simulator model, so a pixel position in the image is the point device_tap takes; the text result states the scale used. Use the path for App Store screenshots and review attachments. Prefer device_describe_screen for finding elements.",
                 properties: withUDID([:]),
                 required: []
             ),

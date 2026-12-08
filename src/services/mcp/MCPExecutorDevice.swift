@@ -29,18 +29,18 @@ extension MCPExecutor {
             return (appState.simulatorManager.bootedDeviceId,
                     Dictionary(sims.map { ($0.udid, $0.name) }, uniquingKeysWith: { first, _ in first }))
         }
-        let udid: String
+        let given: String
         if let requested, !requested.isEmpty {
-            udid = requested
+            given = requested
         } else if let selected = state.selected {
-            udid = selected
+            given = selected
         } else {
             return .failure(DeviceTargetError(text:
                 "No simulator is selected in Blitz. Call simulator_list_devices, then simulator_select_device with a udid."))
         }
-        guard Self.isSimulatorUDID(udid) else {
+        guard let udid = Self.normalizedSimulatorUDID(given) else {
             return .failure(DeviceTargetError(text:
-                "\(udid) is not a simulator. The device tools work with iOS simulators only; physical devices are not supported."))
+                "\(given) is not a simulator. The device tools work with iOS simulators only; physical devices are not supported."))
         }
         let screen = state.names[udid].map { name -> CGSize in
             let config = SimulatorConfigDatabase.config(for: name)
@@ -52,5 +52,11 @@ extension MCPExecutor {
     /// Simulator UDIDs are UUIDs; physical device UDIDs are not.
     static func isSimulatorUDID(_ udid: String) -> Bool {
         UUID(uuidString: udid) != nil
+    }
+
+    /// The UDID in the uppercase form simctl reports, or nil if it is not a
+    /// simulator UDID. Lowercase input is valid but would miss the simulator list.
+    static func normalizedSimulatorUDID(_ udid: String) -> String? {
+        isSimulatorUDID(udid) ? udid.uppercased() : nil
     }
 }

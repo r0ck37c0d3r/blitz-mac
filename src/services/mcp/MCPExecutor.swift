@@ -99,7 +99,9 @@ actor MCPExecutor {
                     }
                     _ = await MainActor.run { appState.ascManager.pendingFormValues.removeAll() }
                 }
-                return mcpText("Tool '\(name)' was denied by the user.")
+                var denied = mcpText("Tool '\(name)' was denied by the user.")
+                denied["isError"] = true
+                return denied
             }
         }
 

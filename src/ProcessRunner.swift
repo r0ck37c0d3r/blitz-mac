@@ -30,7 +30,19 @@ struct ProcessRunner: Sendable {
         let timedOut: Bool
     }
 
-    /// Run a command and return stdout
+    /// A command ran past its timeout and was terminated.
+    struct TimeoutError: Error, LocalizedError {
+        let command: String
+        let seconds: TimeInterval
+
+        var errorDescription: String? {
+            "Command '\(command)' did not finish within \(Int(seconds.rounded())) s and was stopped"
+        }
+    }
+
+    /// Run a command and return stdout. Throws `ProcessError` on a non-zero
+    /// exit and `TimeoutError` when a `timeout` is given and the command runs
+    /// longer (it is terminated). Without a timeout it may run indefinitely.
     ///
     /// - Note: Pipe reads happen on background threads concurrently with the process
     ///   to avoid deadlocks when the pipe buffer (64KB) fills up.
@@ -40,19 +52,22 @@ struct ProcessRunner: Sendable {
         arguments: [String] = [],
         environment: [String: String]? = nil,
         currentDirectory: String? = nil,
-        // TODO: timeout is accepted for API compatibility but is not enforced
-        timeout: TimeInterval = 30
+        timeout: TimeInterval? = nil
     ) async throws -> String {
         let result = try await capture(
             executable,
             arguments: arguments,
             environment: environment,
             currentDirectory: currentDirectory,
-            timeout: nil
+            timeout: timeout
         )
+        let command = "\(executable) \(arguments.joined(separator: " "))"
+        if result.timedOut, let timeout {
+            throw TimeoutError(command: command, seconds: timeout)
+        }
         guard result.exitCode == 0 else {
             throw ProcessError(
-                command: "\(executable) \(arguments.joined(separator: " "))",
+                command: command,
                 exitCode: result.exitCode,
                 stderr: result.stderr.isEmpty ? result.stdout : result.stderr
             )
@@ -61,8 +76,11 @@ struct ProcessRunner: Sendable {
     }
 
     /// Run a command and return its exit code, stdout and stderr whatever the
-    /// exit code. With a `timeout`, the process is terminated (SIGTERM) once it
-    /// runs longer and the result has `timedOut` set. `environment` is merged
+    /// exit code. With a `timeout`, the process is terminated (SIGTERM, then
+    /// SIGKILL after `killGrace`) once it runs longer and the result has
+    /// `timedOut` set. If a child the command left behind still holds the
+    /// output pipes open, the result is returned anyway after the grace period,
+    /// with empty output. `environment` is merged
     /// into the app's environment after the names in `unsetting` are removed.
     static func capture(
         _ executable: String,
@@ -142,17 +160,29 @@ struct ProcessRunner: Sendable {
             }
 
             let timeoutFlag = TimeoutFlag()
+            let resumed = TimeoutFlag()
+            let finish: @Sendable (Captured) -> Void = { captured in
+                guard resumed.setIfUnset() else { return }
+                continuation.resume(returning: captured)
+            }
             if let timeout {
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
                     guard process.isRunning else { return }
                     timeoutFlag.set()
                     process.terminate()
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + killGrace) {
+                        if process.isRunning {
+                            kill(process.processIdentifier, SIGKILL)
+                        }
+                        // Do not wait forever on pipes a leftover child keeps open.
+                        finish(Captured(exitCode: -1, stdout: "", stderr: "", timedOut: true))
+                    }
                 }
             }
 
             // Once all three (stdout read, stderr read, termination) are done, resume
             group.notify(queue: .global(qos: .userInitiated)) {
-                continuation.resume(returning: Captured(
+                finish(Captured(
                     exitCode: process.terminationStatus,
                     stdout: stdoutResult,
                     stderr: stderrResult,
@@ -162,6 +192,9 @@ struct ProcessRunner: Sendable {
         }
     }
 
+    /// Seconds between SIGTERM and SIGKILL for a command past its timeout.
+    static let killGrace: TimeInterval = 2
+
     private final class TimeoutFlag: @unchecked Sendable {
         private let lock = NSLock()
         private var isSet = false
@@ -170,6 +203,15 @@ struct ProcessRunner: Sendable {
             lock.lock()
             isSet = true
             lock.unlock()
+        }
+
+        /// Sets the flag; returns false if it was already set.
+        func setIfUnset() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if isSet { return false }
+            isSet = true
+            return true
         }
 
         var value: Bool {
