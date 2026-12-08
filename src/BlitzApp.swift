@@ -190,6 +190,11 @@ final class MCPBootstrap {
         bridge.tightenCredentialFilePermissions()
         BuildPipelineService.tightenSigningFilePermissions()
         try? bridge.installCLIShims()
+        // Download the pinned asc CLI to ~/.blitz/bin/asc-real if it is missing
+        // or another version; failures are logged and retried next time.
+        Task.detached(priority: .utility) {
+            await ASCCLIInstaller.shared.ensureInstalled()
+        }
         try? ShellIntegrationService().sync(enabled: settings.enableASCShellIntegration)
     }
 

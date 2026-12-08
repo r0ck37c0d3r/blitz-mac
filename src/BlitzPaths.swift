@@ -93,5 +93,5 @@ enum BlitzPaths {
     static let reviewerAgentRepo = "https://github.com/blitzdotdev/app-store-review-agent.git"
 
     /// App Store Connect CLI Skills repo URL
-    static let ascSkillsRepo = "https://github.com/rudrankriyam/app-store-connect-cli-skills.git"
+    static let ascSkillsRepo = "https://github.com/rorkai/app-store-connect-cli-skills.git"
 }

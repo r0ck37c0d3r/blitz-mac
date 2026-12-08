@@ -50,7 +50,7 @@ https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
 | **TestFlight**             | Add testers, manage builds                                                                                       |
 | **iOS Simulator**          | Boot/shutdown, touch/swipe, live screen capture                                                                  |
 | **MCP server (~35 tools)** | Claude Code, Codex, Cursor, or any MCP client drives the full workflow                                           |
-| **`asc` CLI**              | `asc` command in Blitz agent sessions, signed in with the API key you entered in Blitz. Runs the [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI) when it is installed. [Details](docs/asc.md) |
+| **`asc` CLI**              | `asc` command in Blitz agent sessions, signed in with the API key you entered in Blitz. Runs the [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI), which Blitz downloads at a pinned, checksum-verified release on first launch. [Details](docs/asc.md) |
 
 ## Download Blitz
 
@@ -135,9 +135,9 @@ All release binaries are built by the public [GitHub Actions workflow](.github/w
 
 ## Security and privacy
 
-- **No telemetry.** This build sends no analytics or usage data.
+- **No telemetry.** This build sends no analytics or usage data, and runs the `asc` CLI with its usage telemetry off (`DO_NOT_TRACK=1`).
 - **App Wall sync is opt-in.** If you enable App Wall sync, Blitz sends the selected apps' public store listing metadata and submission history to the App Wall backend. Reviewer feedback is only sent when `Share reviewer feedback` is enabled.
-- **Network requests depend on the features you use.** Blitz talks to Apple's App Store Connect API, GitHub's releases API for update checks, the npm registry during install/update to refresh `@blitzdev/iphone-mcp`, and the App Wall backend when App Wall sync is enabled.
+- **Network requests depend on the features you use.** Blitz talks to Apple's App Store Connect API, GitHub's releases API for update checks, GitHub release downloads on first launch for one pinned, checksum-verified `asc` CLI binary (again when the pin moves), the npm registry during install/update to refresh `@blitzdev/iphone-mcp`, and the App Wall backend when App Wall sync is enabled.
 - **MCP server is local-only.** The built-in MCP server listens on a Unix socket (`/tmp/blitz-mcp-<uid>.sock`), not on a network port.
 - **Credential files are owner-only.** Files holding App Store Connect keys or web sessions (`~/.blitz/asc-credentials.json`, `~/.blitz/asc-agent/`, signing keys in `~/.blitz/signing/`) are written as mode 0600 in 0700 folders; older files are tightened at launch.
 - **No access to sensitive data.** The app does not access your contacts, photos, location, or any personal data. Screen capture is limited to the iOS Simulator window.

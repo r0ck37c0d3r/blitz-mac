@@ -5,8 +5,9 @@ Blitz reaches App Store Connect in two ways:
 - **The app itself** calls the App Store Connect API from Swift
   (`ASCAPIClient`). Nothing else is bundled or launched for this.
 - **Build uploads and agents** use the `asc` command line tool
-  ([App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI)).
-  Blitz does not ship it. Installing it is pending (see "The `asc` CLI").
+  ([App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI),
+  a community project, MIT). Blitz does not bundle it: it downloads one
+  pinned release on launch (see "Installer").
 
 ## Credentials
 
@@ -85,24 +86,78 @@ enum ASCCLI {
   PATH is not searched, because the shim `~/.blitz/bin/asc` is often first on
   it.
 - **Environment:** the app's environment plus
-  `ASC_CONFIG_PATH=~/.blitz/asc-agent/config.json` and
-  `ASC_BYPASS_KEYCHAIN=1`. `run` refreshes that config from
-  `asc-credentials.json` first. The shim sets the same two variables only when
-  they are unset.
+  `ASC_CONFIG_PATH=~/.blitz/asc-agent/config.json`, `ASC_BYPASS_KEYCHAIN=1`
+  and `DO_NOT_TRACK=1`/`ASC_TELEMETRY_DISABLED=1` (the CLI sends usage
+  telemetry by default). `run` refreshes that config from
+  `asc-credentials.json` first. With `ASC_BYPASS_KEYCHAIN` the CLI prefers the
+  config file over key variables, but `ASC_BEARER_TOKEN*` wins over every key
+  and `ASC_PROFILE`, `ASC_KEY_*`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY*` and
+  `ASC_STRICT_AUTH` can change or break the choice, so `run` removes those
+  from the inherited environment (`ASCCLI.isCredentialOverride`). The shim
+  sets `ASC_CONFIG_PATH`, `ASC_BYPASS_KEYCHAIN` and `DO_NOT_TRACK` only when
+  they are unset and removes nothing: a user who sets them means it.
+- **Install wait:** `run` first calls
+  `ASCCLIInstaller.shared.ensureInstalled(waitingAtMost: 120)`, so it waits
+  for an install in progress, or starts one if launch's failed.
 - **Run:** through `ProcessRunner.capture`. A non-zero exit is returned, not
   thrown. Past `timeout` the process gets SIGTERM and `run` throws `timedOut`.
 - **Missing CLI:** `run` throws `notInstalled`; the shim prints
   `asc: the App Store Connect CLI is not installed. Looked in: ...` and exits
   127.
 
-An installer only has to place a working `asc` at `~/.blitz/bin/asc-real`
-(executable). That installer is pending. It must check that the release it
-pins reads the
-`ASC_CONFIG_PATH` config format `ASCAuthBridge.writeConfig` writes (`key_id`,
-`issuer_id`, `private_key_path`, `default_key_name`, `keys`) and that
-`asc builds upload --output json` still prints the fields
-`BuildPipelineService.parseBuildUploadCLIResult` reads (`uploadId`, `fileId`,
-`uploaded`).
+### Installer (`src/services/asc/ASCCLIInstaller.swift`)
+
+The pin lives in `ASCCLIRelease.pinned`: version, and per architecture
+(`arm64`, `amd64`) the GitHub release asset URL and its SHA-256. Currently
+7.16.0. It is never "latest".
+
+On every launch `installASCEnvironment` (`src/BlitzApp.swift`) starts
+`ASCCLIInstaller.shared.ensureInstalled()` in a background task:
+
+1. If `~/.blitz/bin/.asc-version` holds the pinned version and
+   `~/.blitz/bin/asc-real` is executable, stop.
+2. Download the asset for this Mac to `~/.blitz/bin/.asc-real.download-<uuid>`
+   (same volume as the target).
+3. Check SHA-256 (CryptoKit), `chmod 755`, remove `com.apple.quarantine` if
+   present (URLSession does not set it for this unsandboxed app, and the
+   binary is a notarized Developer ID build that runs either way).
+4. Run `<staging> --version`; the first word must be the pinned version.
+5. `rename` it over `asc-real`, then write the marker.
+
+Any failure deletes the staging file, keeps the old `asc-real`, and logs one
+`[ASC-CLI]` line to the launch log. Concurrent callers share one install.
+Download, `--version` probe, root folder and release are injectable; tests in
+`Tests/blitz_tests/ASCCLIInstallerTests.swift`. A live download into a
+temporary folder, off by default:
+
+```bash
+BLITZ_ASC_CLI_LIVE=1 swift test --filter ascCLIInstallerLiveDownload
+```
+
+### Moving the pin
+
+1. Take the two macOS binaries (`asc_<version>_macOS_arm64`,
+   `asc_<version>_macOS_amd64`) and their SHA-256 lines from the release's
+   checksums file on the
+   [releases page](https://github.com/rorkai/App-Store-Connect-CLI/releases),
+   and update `ASCCLIRelease.pinned`.
+2. Against the new binary, check:
+   - it reads the config `ASCAuthBridge.writeConfig` writes (`key_id`,
+     `issuer_id`, `private_key_path`, `default_key_name`, `keys`) with
+     `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN=1`;
+   - credential environment precedence still matches
+     `ASCCLI.isCredentialOverride` (`internal/cli/shared/shared.go`,
+     `resolveCredentialsForProfile`), and telemetry still honours
+     `DO_NOT_TRACK`;
+   - `asc builds upload --help` still has the flags
+     `BuildPipelineService.buildsUploadCommandArguments` passes, and
+     `--output json` still prints `uploadId`, `fileId`, `uploaded`
+     (`BuildUploadResult` in `internal/asc/output_builds.go`);
+   - every `asc ...` command in `src/resources/rules/blitz-rules.md`,
+     `src/resources/CLAUDE.md.template`, `src/resources/skills/` and
+     `.claude/skills/` against `asc <command> --help`.
+
+Users get the new release on their next launch.
 
 ### PATH in agent sessions
 
@@ -126,8 +181,3 @@ pins reads the
   prepends `~/.blitz/bin` unless it is already on PATH (`install`,
   `writeInitScript` and `managedBlock` in
   `src/services/ShellIntegrationService.swift`).
-
-The `asc` commands quoted in `src/resources/rules/blitz-rules.md`,
-`src/resources/CLAUDE.md.template` and `src/resources/skills/` were written
-against the old bundled fork (upstream release 1.0.1); check them against
-`asc <command> --help` of the installed release.

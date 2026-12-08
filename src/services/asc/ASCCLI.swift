@@ -49,28 +49,55 @@ enum ASCCLI {
     }
 
     /// Environment the CLI runs with: the API key Blitz stores, written by
-    /// `ASCAuthBridge` to `~/.blitz/asc-agent/config.json`, and no keychain lookups.
+    /// `ASCAuthBridge` to `~/.blitz/asc-agent/config.json`, no keychain
+    /// lookups, and the CLI's usage telemetry off.
     static func environment(blitzRoot: URL = BlitzPaths.root) -> [String: String] {
         [
             "ASC_CONFIG_PATH": ASCAuthBridge(blitzRoot: blitzRoot).configURL.path,
             "ASC_BYPASS_KEYCHAIN": "1",
+            "DO_NOT_TRACK": "1",
+            "ASC_TELEMETRY_DISABLED": "1",
         ]
     }
 
-    /// Resolves the `asc` executable, refreshes the agent config from the stored
-    /// credentials, and runs `asc <arguments>`. Returns whatever the exit code;
+    /// Variables that would make `asc` use another key than the one Blitz
+    /// stores (bearer tokens win over every key; ASC_PROFILE picks another
+    /// stored profile; key variables fill gaps or trip ASC_STRICT_AUTH). `run`
+    /// removes them from the inherited environment. The shim keeps them: a
+    /// user who sets them in a terminal means it.
+    static func isCredentialOverride(_ name: String) -> Bool {
+        let exact: Set<String> = ["ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_TYPE", "ASC_PROFILE", "ASC_STRICT_AUTH"]
+        return exact.contains(name)
+            || name.hasPrefix("ASC_PRIVATE_KEY")
+            || name.hasPrefix("ASC_BEARER_TOKEN")
+    }
+
+    static func credentialOverrides(in environment: [String: String]) -> Set<String> {
+        Set(environment.keys.filter(isCredentialOverride))
+    }
+
+    /// Longest `run` waits for an install of the pinned CLI (`ASCCLIInstaller`).
+    static let installWaitSeconds: TimeInterval = 120
+
+    /// Installs the pinned CLI if needed (waiting at most `installWaitSeconds`),
+    /// resolves the `asc` executable, refreshes the agent config from the
+    /// stored credentials, and runs `asc <arguments>`. Returns whatever the exit code;
     /// throws `Error.notInstalled` or `Error.timedOut` (the process is terminated).
     static func run(
         _ arguments: [String],
         timeout: TimeInterval,
         blitzRoot: URL = BlitzPaths.root
     ) async throws -> Result {
+        if blitzRoot.standardizedFileURL == ASCCLIInstaller.shared.blitzRoot.standardizedFileURL {
+            await ASCCLIInstaller.shared.ensureInstalled(waitingAtMost: installWaitSeconds)
+        }
         let executable = try resolveExecutable(blitzRoot: blitzRoot)
         try? ASCAuthBridge(blitzRoot: blitzRoot).syncStoredCredentials()
         let captured = try await ProcessRunner.capture(
             executable,
             arguments: arguments,
             environment: environment(blitzRoot: blitzRoot),
+            unsetting: credentialOverrides(in: ProcessInfo.processInfo.environment),
             timeout: timeout
         )
         if captured.timedOut {

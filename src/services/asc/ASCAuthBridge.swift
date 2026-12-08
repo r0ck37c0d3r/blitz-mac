@@ -168,7 +168,8 @@ struct ASCAuthBridge {
     }
 
     /// Runs the same `asc` that `ASCCLI.resolveExecutable` picks, with the
-    /// same defaults for `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN`.
+    /// same defaults for `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN`, and the
+    /// CLI's usage telemetry off (`DO_NOT_TRACK`) unless the caller set it.
     func wrapperScript() -> String {
         let paths = ASCCLI.candidates(blitzRoot: blitzRoot)
         let candidates = paths.map(shellQuote).joined(separator: " ")
@@ -198,6 +199,10 @@ struct ASCAuthBridge {
 
         if [ -z "${ASC_BYPASS_KEYCHAIN:-}" ]; then
             export ASC_BYPASS_KEYCHAIN='1'
+        fi
+
+        if [ -z "${DO_NOT_TRACK:-}" ]; then
+            export DO_NOT_TRACK='1'
         fi
 
         exec "$ASC_BIN" "$@"

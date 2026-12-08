@@ -8,7 +8,7 @@ Two MCP servers are active in `.mcp.json`:
 - **`blitz-iphone`** — Controls the iOS simulator/device: tap, swipe, type text,
   take screenshots, inspect UI hierarchy. See blitz-iphone tool docs for full command list.
 
-Additionally, the **`asc`** CLI (a bundled Go binary for App Store Connect) is available at `~/.blitz/bin/asc`. It shares credentials with Blitz MCP tools automatically via an auth bridge — no separate login required. It is built from a Blitz fork of the open-source App Store Connect CLI pinned to an older upstream release (`asc --version` shows which), so commands can differ from current upstream docs: confirm syntax with `asc <command> --help`.
+Additionally, the **`asc`** CLI (the open-source App Store Connect CLI, which Blitz installs at a pinned release) is available at `~/.blitz/bin/asc`. It shares credentials with Blitz MCP tools automatically via an auth bridge — no separate login required. `asc --version` shows the installed release; confirm syntax with `asc <command> --help`.
 
 ## When to use Blitz MCP tools vs `asc` CLI vs direct API calls
 
@@ -52,7 +52,7 @@ The `asc` CLI covers 60+ command groups — it almost certainly has what you nee
 |---|---|---|
 | Set app title & description | `asc_fill_form` tab="appInformation" | `asc localizations update --version VERSION_ID --locale en-US --description "..."` |
 | Check if ready to submit | `get_tab_state` tab="ascOverview" | `asc versions list` + manual field checks |
-| Create a subscription | `asc_create_subscription` (one call) | `asc subscriptions create` + `asc subscriptions localizations create` + `asc subscriptions pricing` (three steps) |
+| Create a subscription | `asc_create_subscription` (one call) | `asc subscriptions create` + `asc subscriptions versions localizations create` + `asc subscriptions pricing` (three steps) |
 | List all builds | Not available via MCP | `asc builds list` |
 | Add beta testers | Not available via MCP | `asc testflight testers add --app APP_ID --email user@example.com --group "Beta"` |
 | Upload IPA | `app_store_upload` (with polling) | `asc builds upload --app APP_ID --ipa ./app.ipa` |
@@ -61,7 +61,7 @@ The `asc` CLI covers 60+ command groups — it almost certainly has what you nee
 
 ### Auth bridge
 
-Both MCP tools and `asc` CLI share the same App Store Connect API key credentials. When you authenticate in Blitz (via `asc_set_credentials` or the Settings UI), the auth bridge automatically syncs credentials to `~/.blitz/asc-agent/config.json`. The `asc` wrapper at `~/.blitz/bin/asc` reads from this config — no separate `asc auth init` needed.
+Both MCP tools and `asc` CLI share the same App Store Connect API key credentials. When you authenticate in Blitz (via `asc_set_credentials` or the Settings UI), the auth bridge automatically syncs credentials to `~/.blitz/asc-agent/config.json`. The `asc` wrapper at `~/.blitz/bin/asc` reads from this config — no separate `asc auth login` needed.
 
 If `asc` is not on PATH, add it: `export PATH="$HOME/.blitz/bin:$PATH"`
 

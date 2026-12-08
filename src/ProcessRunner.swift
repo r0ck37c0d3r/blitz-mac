@@ -62,11 +62,13 @@ struct ProcessRunner: Sendable {
 
     /// Run a command and return its exit code, stdout and stderr whatever the
     /// exit code. With a `timeout`, the process is terminated (SIGTERM) once it
-    /// runs longer and the result has `timedOut` set.
+    /// runs longer and the result has `timedOut` set. `environment` is merged
+    /// into the app's environment after the names in `unsetting` are removed.
     static func capture(
         _ executable: String,
         arguments: [String] = [],
         environment: [String: String]? = nil,
+        unsetting: Set<String> = [],
         currentDirectory: String? = nil,
         timeout: TimeInterval?
     ) async throws -> Captured {
@@ -80,9 +82,12 @@ struct ProcessRunner: Sendable {
             process.standardOutput = stdoutPipe
             process.standardError = stderrPipe
 
-            if let env = environment {
+            if environment != nil || !unsetting.isEmpty {
                 var processEnv = ProcessInfo.processInfo.environment
-                for (key, value) in env {
+                for key in unsetting {
+                    processEnv.removeValue(forKey: key)
+                }
+                for (key, value) in environment ?? [:] {
                     processEnv[key] = value
                 }
                 process.environment = processEnv
