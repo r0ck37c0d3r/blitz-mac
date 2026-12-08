@@ -270,3 +270,10 @@ func ascCLIInstallerLiveDownload() async throws {
     #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o755)
     #expect(getxattr(installer.binaryURL.path, "com.apple.quarantine", nil, 0, 0, 0) < 0)
 }
+
+@Test func ascCLIInstallerDownloadSessionCapsTotalDownloadTime() {
+    let configuration = ASCCLIInstaller.downloadSession.configuration
+    #expect(configuration.timeoutIntervalForResource == ASCCLIInstaller.downloadResourceTimeout)
+    #expect(ASCCLIInstaller.downloadResourceTimeout <= 5 * 60)
+    #expect(configuration.timeoutIntervalForRequest == ASCCLIInstaller.downloadIdleTimeout)
+}

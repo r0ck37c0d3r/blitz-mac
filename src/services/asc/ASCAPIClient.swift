@@ -127,10 +127,14 @@ actor ASCAPIClient {
                 await logger.info("\(label) -> 401; signing a new token and retrying once")
                 continue
             }
-            if canRetry && retries < Self.maxRetries && [429, 500, 502, 503, 504].contains(status) {
+            // 429 means Apple rejected the request without acting on it, so any method may
+            // retry it; a 5xx may have been applied, so only reads retry those. A
+            // Retry-After beyond maxRetryDelay returns the 429 instead of retrying early.
+            let retriableStatus = status == 429 || (canRetry && [500, 502, 503, 504].contains(status))
+            if retriableStatus && retries < Self.maxRetries {
                 let retryAfter = Self.retryAfterSeconds(http.value(forHTTPHeaderField: "Retry-After"), now: now())
-                let delay = min(retryAfter ?? Self.backoff(retries), Self.maxRetryDelay)
-                if delay < deadline.timeIntervalSince(now()) {
+                let delay = retryAfter ?? Self.backoff(retries)
+                if delay <= Self.maxRetryDelay && delay < deadline.timeIntervalSince(now()) {
                     retries += 1
                     await logger.info("\(label) -> \(status); retry \(retries) in \(Self.format(delay))s")
                     try await sleep(delay)

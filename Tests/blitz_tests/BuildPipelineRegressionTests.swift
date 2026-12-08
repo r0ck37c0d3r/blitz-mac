@@ -105,3 +105,15 @@ import Testing
         #expect(error.localizedDescription.contains("was not marked uploaded"))
     }
 }
+
+@Test func p12ExportKeepsThePasswordOffTheCommandLine() throws {
+    let password = try BuildPipelineService.makeP12Password()
+    let other = try BuildPipelineService.makeP12Password()
+    #expect(password.count == 64)
+    #expect(password != other)
+
+    let arguments = BuildPipelineService.p12ExportArguments(keyPath: "/k.key", certPath: "/c.pem", outputPath: "/o.p12")
+    #expect(!arguments.contains { $0.contains(password) || $0.hasPrefix("pass:") })
+    let passout = try #require(arguments.firstIndex(of: "-passout"))
+    #expect(arguments[passout + 1] == "env:\(BuildPipelineService.p12PasswordEnvironmentKey)")
+}

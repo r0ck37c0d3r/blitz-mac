@@ -123,9 +123,27 @@ actor IrisService {
         return pages
     }
 
+    static let host = "appstoreconnect.apple.com"
+
+    /// The session Cookie may only go to `https://appstoreconnect.apple.com/iris/...`.
+    /// `links.next` comes from the response body, so every page URL is checked here,
+    /// as `ASCAPIClient.validatedURL` does for the API host.
+    static func validatedURL(_ urlString: String) -> URL? {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              url.scheme?.lowercased() == "https",
+              url.host?.lowercased() == host,
+              url.port == nil || url.port == 443,
+              url.user == nil, url.password == nil,
+              url.path.hasPrefix("/iris/"),
+              !url.path.split(separator: "/").contains("..") else {
+            return nil
+        }
+        return url
+    }
+
     private func getRaw(_ urlString: String) async throws -> Data {
-        guard let url = URL(string: urlString) else {
-            irisLog("IrisService.get: invalid URL \(urlString)")
+        guard let url = Self.validatedURL(urlString) else {
+            irisLog("IrisService.get: refusing URL outside \(Self.host)/iris: \(urlString)")
             throw IrisError.requestFailed(0, "Invalid URL: \(urlString)")
         }
 
@@ -139,7 +157,7 @@ actor IrisService {
 
         irisLog("IrisService.get: requesting \(urlString)")
 
-        let (data, response) = try await urlSession.data(for: request)
+        let (data, response) = try await urlSession.data(for: request, delegate: IrisRedirectGuard())
 
         guard let httpResponse = response as? HTTPURLResponse else {
             irisLog("IrisService.get: non-HTTP response")
@@ -182,6 +200,23 @@ actor IrisService {
     private func nextURLString(from data: Data) -> String? {
         (try? JSONDecoder().decode(IrisLinksResponse.self, from: data).links?.next)
             .flatMap { $0.isEmpty ? nil : $0 }
+    }
+}
+
+/// Follows a redirect only when the new URL also passes `IrisService.validatedURL`,
+/// because URLSession would carry the Cookie header to the new host.
+final class IrisRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        guard let url = request.url, IrisService.validatedURL(url.absoluteString) != nil else {
+            irisLog("IrisService.get: refusing redirect to \(request.url?.absoluteString ?? "nil")")
+            return nil
+        }
+        return request
     }
 }
 

@@ -17,6 +17,17 @@ for the CLI into `~/.blitz/asc-agent/config.json` and
 `~/.blitz/asc-agent/AuthKey_BlitzKey.p8`. All three are written with
 `PrivateFile` (0600 files, 0700 folders).
 
+The Apple ID web session (the cookies from signing in to App Store Connect in
+Blitz, used for the internal iris API) lives in the Keychain, and
+`ASCAuthBridge.syncWebSession` also mirrors it to
+`~/.blitz/asc-agent/web-session.json` (0600) so skill scripts such as
+`asc-app-create-ui` can use it without a Keychain prompt. That file is a live
+login: any process running as the user can read it and act on App Store Connect
+as that Apple ID until the session expires or the user signs out in Blitz
+(which deletes it). `IrisService` sends those cookies only to
+`https://appstoreconnect.apple.com/iris/...`; it checks every `links.next` and
+redirect URL (`IrisService.validatedURL`).
+
 ## The native API client
 
 `src/services/asc/ASCAPIClient.swift`, used only by `AppStoreConnectService`
@@ -37,12 +48,13 @@ for the CLI into `~/.blitz/asc-agent/config.json` and
   one. The token is never logged.
 - **Timeout.** 30 seconds by default, covering the whole call including
   retries.
-- **Retries.** GET and HEAD only: on 429, 500, 502, 503, 504 and on
-  connection errors (lost connection, offline, host not found or unreachable,
-  TLS failure). At most 3 retries, waiting 1, 2, 4 s (capped at 30 s) or the
-  `Retry-After` header (seconds or HTTP date, capped at 30 s). No retry when
-  the wait would pass the timeout. POST, PATCH, PUT and DELETE are never
-  retried except for the single 401 re-sign.
+- **Retries.** Any method on 429 (Apple rejected the request without acting
+  on it); GET and HEAD only on 500, 502, 503, 504 and on connection errors
+  (lost connection, offline, host not found or unreachable, TLS failure). At
+  most 3 retries, waiting 1, 2, 4 s or the `Retry-After` header (seconds or
+  HTTP date). A `Retry-After` over 30 s returns the 429 instead of retrying
+  early. No retry when the wait would pass the timeout. Otherwise POST, PATCH,
+  PUT and DELETE are retried only for the single 401 re-sign.
 - **Writes.** At most 8 POST/PATCH/PUT/DELETE requests run at once per
   client; the rest wait, and their timeout starts when they get a slot.
 - **Logging.** `ASCAPILogger` writes to the launch log (`[ASC-API]`): method,
@@ -74,7 +86,8 @@ enum ASCCLI {
     static func run(_ arguments: [String], timeout: TimeInterval,
                     blitzRoot: URL = BlitzPaths.root) async throws -> Result
     // Result: exitCode: Int32, stdout: String, stderr: String
-    // throws ASCCLI.Error.notInstalled(searched:) or .timedOut(command:seconds:)
+    // throws ASCCLI.Error.notInstalled(searched:), .credentialSync(_:)
+    // or .timedOut(command:seconds:)
 }
 ```
 
@@ -84,12 +97,15 @@ enum ASCCLI {
   3. `/usr/local/bin/asc`
 
   PATH is not searched, because the shim `~/.blitz/bin/asc` is often first on
-  it.
+  it. So when the pinned install fails (no network, checksum mismatch) and the
+  user has a Homebrew `asc`, Blitz and the shim run that one, whatever its
+  version (`ASCCLI.standardLocations`).
 - **Environment:** the app's environment plus
   `ASC_CONFIG_PATH=~/.blitz/asc-agent/config.json`, `ASC_BYPASS_KEYCHAIN=1`
   and `DO_NOT_TRACK=1`/`ASC_TELEMETRY_DISABLED=1` (the CLI sends usage
   telemetry by default). `run` refreshes that config from
-  `asc-credentials.json` first. With `ASC_BYPASS_KEYCHAIN` the CLI prefers the
+  `asc-credentials.json` first; if that write fails, `run` throws
+  `credentialSync` and runs nothing, so `asc` never uses a stale key. With `ASC_BYPASS_KEYCHAIN` the CLI prefers the
   config file over key variables, but `ASC_BEARER_TOKEN*` wins over every key
   and `ASC_PROFILE`, `ASC_KEY_*`, `ASC_ISSUER_ID`, `ASC_PRIVATE_KEY*` and
   `ASC_STRICT_AUTH` can change or break the choice, so `run` removes those
@@ -119,7 +135,9 @@ On every launch `installASCEnvironment` (`src/BlitzApp.swift`) starts
 1. If `~/.blitz/bin/.asc-version` holds the pinned version and
    `~/.blitz/bin/asc-real` is executable, stop.
 2. Download the asset for this Mac to `~/.blitz/bin/.asc-real.download-<uuid>`
-   (same volume as the target).
+   (same volume as the target), through a session that stops after 60 s idle or
+   5 minutes in total (`downloadSession`), so a stalled server cannot hold up
+   `run`'s install wait.
 3. Check SHA-256 (CryptoKit), `chmod 755`, remove `com.apple.quarantine` if
    present (URLSession does not set it for this unsandboxed app, and the
    binary is a notarized Developer ID build that runs either way).
@@ -144,7 +162,10 @@ from one commit, `ASCCLIRelease.pinnedSkillsCommit` (next to `pinned` in
 `~/.blitz/asc-skills/<sha>/`: `git init` + `git fetch --depth 1 <repo> <sha>` +
 checkout of `FETCH_HEAD` in a staging folder, checked with `git rev-parse HEAD`,
 then renamed into place. A present checkout means no network. Installing a new
-pin deletes other `<sha>` folders there. On project open,
+pin deletes other `<sha>` folders there, and staging folders older than an hour.
+`ensure()` is serialized in-process (a lock) and across the release and dev apps
+(`flock` on `~/.blitz/asc-skills/.lock`), and checks for the checkout again once
+it holds both, so parallel project opens fetch once. On project open,
 `ProjectAgentConfigService.ensureProjectSkills` copies its `skills/*` into the
 project's `.claude/skills` and `.agents/skills`, then the bundled Blitz skills
 (which win on a name clash). If the fetch fails, the project keeps its current
@@ -225,4 +246,10 @@ Blitz sizes everything above on those numbers:
   `~/.zshrc` or `~/.bashrc` that sources `~/.blitz/shell/init.sh`, which
   prepends `~/.blitz/bin` unless it is already on PATH (`install`,
   `writeInitScript` and `managedBlock` in
-  `src/services/ShellIntegrationService.swift`).
+  `src/services/ShellIntegrationService.swift`). The rc file is edited as bytes
+  and only when the block is missing or different; a symbolic link (dotfiles
+  repo) is followed and its target written in place with its mode kept; a file
+  that exists but cannot be read is an error, never treated as empty. Before
+  each change Blitz copies the file beside it as
+  `<name>.blitz-backup-<yyyyMMdd-HHmmss>` (UTC, the newest 3 kept;
+  `src/utils/UserFileBackup.swift`), and writes nothing if that copy fails.

@@ -14,6 +14,7 @@ enum ASCCLI {
     enum Error: LocalizedError {
         case notInstalled(searched: [String])
         case timedOut(command: String, seconds: TimeInterval)
+        case credentialSync(String)
 
         var errorDescription: String? {
             switch self {
@@ -21,6 +22,8 @@ enum ASCCLI {
                 return "The asc CLI is not installed. Looked for: \(searched.joined(separator: ", "))"
             case .timedOut(let command, let seconds):
                 return "asc \(command) did not finish within \(Int(seconds)) seconds and was stopped."
+            case .credentialSync(let reason):
+                return "Could not update the App Store Connect API key for the asc CLI: \(reason)"
             }
         }
     }
@@ -94,7 +97,9 @@ enum ASCCLI {
     /// Installs the pinned CLI if needed (waiting at most `installWaitSeconds`),
     /// resolves the `asc` executable, refreshes the agent config from the
     /// stored credentials, and runs `asc <arguments>`. Returns whatever the exit code;
-    /// throws `Error.notInstalled` or `Error.timedOut` (the process is terminated).
+    /// throws `Error.notInstalled`, `Error.credentialSync` (the agent config could not
+    /// be written, so `asc` would run with a stale key; nothing is run) or
+    /// `Error.timedOut` (the process is terminated).
     static func run(
         _ arguments: [String],
         timeout: TimeInterval,
@@ -104,7 +109,11 @@ enum ASCCLI {
             await ASCCLIInstaller.shared.ensureInstalled(waitingAtMost: installWaitSeconds)
         }
         let executable = try resolveExecutable(blitzRoot: blitzRoot)
-        try? ASCAuthBridge(blitzRoot: blitzRoot).syncStoredCredentials()
+        do {
+            try ASCAuthBridge(blitzRoot: blitzRoot).syncStoredCredentials()
+        } catch {
+            throw Error.credentialSync(error.localizedDescription)
+        }
         let captured = try await ProcessRunner.capture(
             executable,
             arguments: arguments,

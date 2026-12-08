@@ -238,9 +238,9 @@ private let appleError = #"{"errors":[{"status":"409","code":"ENTITY_ERROR","tit
     #expect(transport.requests.count == 2)
 }
 
-@Test func ascAPIClientDoesNotRetryWritesOn5xxOr429() async throws {
+@Test func ascAPIClientDoesNotRetryWritesOn5xx() async throws {
     for method in ["POST", "PATCH", "DELETE"] {
-        for status in [429, 503] {
+        for status in [500, 503] {
             let transport = StubTransport([.response(status), .response(200)])
             let response = try await makeClient(transport).request(method: method, path: "/v1/apps/1")
             #expect(response.statusCode == status)
@@ -251,6 +251,34 @@ private let appleError = #"{"errors":[{"status":"409","code":"ENTITY_ERROR","tit
             _ = try await makeClient(failing).request(method: method, path: "/v1/apps/1")
         }
         #expect(failing.requests.count == 1)
+    }
+}
+
+@Test func ascAPIClientRetriesWritesOn429HonouringRetryAfter() async throws {
+    for method in ["POST", "PATCH", "DELETE"] {
+        let sleeps = SleepRecorder()
+        let transport = StubTransport([
+            .response(429, headers: ["Retry-After": "5"], body: appleError),
+            .response(200),
+        ])
+        let response = try await makeClient(transport, sleeps: sleeps).request(method: method, path: "/v1/apps/1")
+        #expect(response.statusCode == 200)
+        #expect(transport.requests.count == 2)
+        #expect(sleeps.delays == [5])
+    }
+}
+
+@Test func ascAPIClientReturns429WhenRetryAfterExceedsRetryBudget() async throws {
+    for method in ["GET", "POST"] {
+        let sleeps = SleepRecorder()
+        let transport = StubTransport([
+            .response(429, headers: ["Retry-After": "\(Int(ASCAPIClient.maxRetryDelay) + 30)"], body: appleError),
+            .response(200),
+        ])
+        let response = try await makeClient(transport, sleeps: sleeps).request(method: method, path: "/v1/apps/1")
+        #expect(response.statusCode == 429)
+        #expect(transport.requests.count == 1)
+        #expect(sleeps.delays.isEmpty)
     }
 }
 
@@ -362,6 +390,30 @@ private let appleError = #"{"errors":[{"status":"409","code":"ENTITY_ERROR","tit
         _ = try await ASCCLI.run(["sleep"], timeout: 0.3, blitzRoot: root)
     }
     #expect(Date().timeIntervalSince(started) < 10)
+}
+
+@Test func ascCLIRunFailsWithoutRunningWhenCredentialSyncFails() async throws {
+    let fileManager = FileManager.default
+    let root = fileManager.temporaryDirectory.appendingPathComponent("asc-cli-sync-\(UUID().uuidString)", isDirectory: true)
+    defer { try? fileManager.removeItem(at: root) }
+
+    let marker = root.appendingPathComponent("ran")
+    let managed = root.appendingPathComponent("bin/asc-real")
+    try fileManager.createDirectory(at: managed.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try "#!/bin/sh\ntouch '\(marker.path)'\n".write(to: managed, atomically: true, encoding: .utf8)
+    try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: managed.path)
+
+    // Stored credentials exist, but a regular file where asc-agent/ belongs makes the sync fail.
+    try JSONEncoder().encode(testCredentials).write(to: ASCCredentials.credentialsURL(blitzRoot: root))
+    try Data().write(to: root.appendingPathComponent("asc-agent"))
+
+    await #expect {
+        _ = try await ASCCLI.run(["builds", "upload"], timeout: 10, blitzRoot: root)
+    } throws: { error in
+        if case ASCCLI.Error.credentialSync = error { return true }
+        return false
+    }
+    #expect(!fileManager.fileExists(atPath: marker.path))
 }
 
 @Test func ascShimRunsResolvedBinaryOrExplainsItIsMissing() throws {

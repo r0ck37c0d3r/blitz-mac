@@ -248,10 +248,24 @@ actor ASCCLIInstaller {
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Longest the whole download may take. `URLRequest.timeoutInterval` is only an
+    /// idle timeout and `URLSession.shared` allows 7 days in total, so a slow-drip
+    /// server could keep the install (and every `ASCCLI.run` waiting on it) busy.
+    static let downloadResourceTimeout: TimeInterval = 5 * 60
+    static let downloadIdleTimeout: TimeInterval = 60
+
+    static let downloadSession: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = downloadIdleTimeout
+        configuration.timeoutIntervalForResource = downloadResourceTimeout
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
+    }()
+
     static let urlSessionDownload: Download = { source, destination in
         var request = URLRequest(url: source)
-        request.timeoutInterval = 60
-        let (temporary, response) = try await URLSession.shared.download(for: request)
+        request.timeoutInterval = downloadIdleTimeout
+        let (temporary, response) = try await downloadSession.download(for: request)
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let status = (response as? HTTPURLResponse)?.statusCode ?? -1

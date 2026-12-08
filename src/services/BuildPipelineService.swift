@@ -464,24 +464,26 @@ actor BuildPipelineService {
 
             // Create p12 for keychain import — use legacy algorithms (PBE-SHA1-3DES)
             // and a real password; OpenSSL 3.x defaults to AES-256-CBC which macOS
-            // security cannot import, and empty passwords also fail.
-            let p12Path = signingDir.appendingPathComponent("\(filePrefix).p12").path
-            let p12Pass = "blitz-\(bundleId.hashValue & 0x7FFFFFFF)"
-            try PrivateFile.createEmpty(at: URL(fileURLWithPath: p12Path))
-            try await ProcessRunner.run("openssl", arguments: [
-                "pkcs12", "-export",
-                "-inkey", keyPath, "-in", pemPath,
-                "-out", p12Path, "-passout", "pass:\(p12Pass)",
-                "-certpbe", "PBE-SHA1-3DES",
-                "-keypbe", "PBE-SHA1-3DES",
-                "-macalg", "SHA1"
-            ], timeout: 30)
+            // security cannot import, and empty passwords also fail. The password is
+            // random per run; openssl reads it from its environment. `security import`
+            // only accepts it as `-P` (or from a GUI prompt), so it is on that command
+            // line for the length of the import. The .p12 is deleted afterwards.
+            let p12URL = signingDir.appendingPathComponent("\(filePrefix).p12")
+            let p12Pass = try Self.makeP12Password()
+            try PrivateFile.createEmpty(at: p12URL)
+            defer { try? fm.removeItem(at: p12URL) }
+            try await ProcessRunner.run(
+                "openssl",
+                arguments: Self.p12ExportArguments(keyPath: keyPath, certPath: pemPath, outputPath: p12URL.path),
+                environment: [Self.p12PasswordEnvironmentKey: p12Pass],
+                timeout: 30
+            )
 
-            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12Path)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12URL.path)
 
             // Import to keychain
             try await ProcessRunner.run("security", arguments: [
-                "import", p12Path, "-k",
+                "import", p12URL.path, "-k",
                 fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Keychains/login.keychain-db").path,
                 "-P", p12Pass, "-T", "/usr/bin/codesign",
                 "-T", "/usr/bin/security"
@@ -490,6 +492,32 @@ actor BuildPipelineService {
         }
 
         return cert.id
+    }
+
+    static let p12PasswordEnvironmentKey = "BLITZ_P12_PASSWORD"
+
+    /// 32 random bytes as hex, new for every certificate import.
+    static func makeP12Password() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw NSError(domain: "BuildPipelineService", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Could not generate a password for the signing certificate.",
+            ])
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// `openssl pkcs12 -export` arguments; the password comes from
+    /// `p12PasswordEnvironmentKey`, never from the command line.
+    static func p12ExportArguments(keyPath: String, certPath: String, outputPath: String) -> [String] {
+        [
+            "pkcs12", "-export",
+            "-inkey", keyPath, "-in", certPath,
+            "-out", outputPath, "-passout", "env:\(p12PasswordEnvironmentKey)",
+            "-certpbe", "PBE-SHA1-3DES",
+            "-keypbe", "PBE-SHA1-3DES",
+            "-macalg", "SHA1",
+        ]
     }
 
     /// Extract TeamIdentifier from an installed .mobileprovision file using `security cms`
@@ -683,7 +711,7 @@ actor BuildPipelineService {
         if workspaces.isEmpty && fm.fileExists(atPath: podfilePath) {
             emit("Running pod install...")
             try await ProcessRunner.run("pod", arguments: ["install"],
-                                       currentDirectory: xcodeDir, timeout: 300)
+                                       currentDirectory: xcodeDir, timeout: 1800)
             emit("pod install complete")
             // Re-check workspaces after pod install
             workspaces = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: xcodeDir), includingPropertiesForKeys: nil))?

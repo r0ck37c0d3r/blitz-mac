@@ -7,7 +7,8 @@ import Foundation
 /// checkout of `FETCH_HEAD`) into a staging folder, checked with
 /// `git rev-parse HEAD`, then renamed into place, so a half-finished fetch is
 /// never used. When the checkout exists, no network is used. Installing a new
-/// pin removes checkouts of other commits under `root`.
+/// pin removes checkouts of other commits under `root`. Fetches are serialized
+/// in-process and across processes (`<root>/.lock`); see `ensure()`.
 struct ASCSkillsCheckout: Sendable {
     var root: URL
     var remote: String
@@ -57,14 +58,34 @@ struct ASCSkillsCheckout: Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines) == commit
     }
 
+    /// Serializes `ensure()` within the process. Callers run once per project at launch,
+    /// in parallel, so without it one call could delete another's staging folder or
+    /// replace the checkout while another call copies from it.
+    private static let processLock = NSLock()
+
+    /// Staging folders younger than this are left alone by the cleanup, in case an
+    /// older Blitz (which takes no lock) is fetching into one.
+    static let staleStagingAge: TimeInterval = 60 * 60
+
     /// Returns the checkout folder, fetching the pinned commit first when it is missing.
     /// Blocks; call off the main thread.
+    ///
+    /// Calls are serialized in-process (`processLock`) and across processes with an
+    /// exclusive `flock` on `<root>/.lock`, because the release and dev apps share
+    /// `~/.blitz`. The installed check is repeated once the locks are held.
     @discardableResult
     func ensure(fileManager fm: FileManager = .default) throws -> URL {
         guard Self.isFullSHA(commit) else { throw CheckoutError.invalidCommit(commit) }
         if isInstalled() { return checkoutDirectory }
 
+        Self.processLock.lock()
+        defer { Self.processLock.unlock() }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let lockFD = try Self.lockFile(root.appendingPathComponent(".lock"))
+        defer { flock(lockFD, LOCK_UN); close(lockFD) }
+
+        if isInstalled() { return checkoutDirectory }
+
         let staging = root.appendingPathComponent(".staging-\(commit)-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: staging) }
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
@@ -87,16 +108,41 @@ struct ASCSkillsCheckout: Sendable {
         return checkoutDirectory
     }
 
-    /// Deletes checkouts of other commits and leftover staging folders under `root`.
+    /// Deletes checkouts of other commits and stale staging folders under `root`.
     /// Only names that are a full SHA, or a staging name built from one, are touched.
+    /// Runs with the locks held, so no other locking attempt is fetching; staging
+    /// folders younger than `staleStagingAge` are still kept.
     private func removeOtherCheckouts(fileManager fm: FileManager) {
         guard let names = try? fm.contentsOfDirectory(atPath: root.path) else { return }
+        let now = Date()
         for name in names where name != commit {
-            let isOldCheckout = Self.isFullSHA(name)
-            let isStaging = name.hasPrefix(".staging-") && Self.isFullSHA(String(name.dropFirst(9).prefix(40)))
-            guard isOldCheckout || isStaging else { continue }
-            try? fm.removeItem(at: root.appendingPathComponent(name))
+            let url = root.appendingPathComponent(name)
+            if Self.isFullSHA(name) {
+                try? fm.removeItem(at: url)
+            } else if name.hasPrefix(".staging-") && Self.isFullSHA(String(name.dropFirst(9).prefix(40))) {
+                let modified = (try? fm.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? now
+                if now.timeIntervalSince(modified) >= Self.staleStagingAge {
+                    try? fm.removeItem(at: url)
+                }
+            }
         }
+    }
+
+    /// Opens `url` (created 0600 if missing) and takes an exclusive `flock`, waiting
+    /// for another process to release it. Returns the descriptor to unlock and close.
+    private static func lockFile(_ url: URL) throws -> Int32 {
+        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard fd >= 0 else {
+            throw CheckoutError.git("cannot open \(url.lastPathComponent): \(String(cString: strerror(errno)))")
+        }
+        while flock(fd, LOCK_EX) != 0 {
+            guard errno == EINTR else {
+                let message = String(cString: strerror(errno))
+                close(fd)
+                throw CheckoutError.git("cannot lock \(url.lastPathComponent): \(message)")
+            }
+        }
+        return fd
     }
 
     @discardableResult

@@ -150,9 +150,11 @@ except Exception:
 blitz_dir = os.path.expanduser('~/.blitz')
 os.makedirs(blitz_dir, exist_ok=True)
 p8_path = os.path.join(blitz_dir, f'AuthKey_{key_id}.p8')
-with open(p8_path, 'w') as f:
+# Create the file as 0600 so the key is never readable by others, even briefly.
+fd = os.open(p8_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+os.fchmod(fd, 0o600)
+with os.fdopen(fd, 'w') as f:
     f.write(private_key_pem)
-os.chmod(p8_path, 0o600)
 
 print(f'Private key saved to: {p8_path}')
 print(f'Issuer ID: {issuer_id}')
