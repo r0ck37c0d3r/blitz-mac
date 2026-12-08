@@ -8,7 +8,7 @@ Two MCP servers are active in `.mcp.json`:
 - **`blitz-iphone`** — Controls the iOS simulator/device: tap, swipe, type text,
   take screenshots, inspect UI hierarchy. See blitz-iphone tool docs for full command list.
 
-Additionally, the **`asc`** CLI (a bundled Go binary for App Store Connect) is available at `~/.blitz/bin/asc`. It shares credentials with Blitz MCP tools automatically via an auth bridge — no separate login required.
+Additionally, the **`asc`** CLI (a bundled Go binary for App Store Connect) is available at `~/.blitz/bin/asc`. It shares credentials with Blitz MCP tools automatically via an auth bridge — no separate login required. It is built from a Blitz fork of the open-source App Store Connect CLI pinned to an older upstream release (`asc --version` shows which), so commands can differ from current upstream docs: confirm syntax with `asc <command> --help`.
 
 ## When to use Blitz MCP tools vs `asc` CLI vs direct API calls
 
@@ -30,12 +30,12 @@ Additionally, the **`asc`** CLI (a bundled Go binary for App Store Connect) is a
 - **Certificate/profile management** — `asc certificates list`, `asc profiles list`, `asc devices list` for inspecting signing state beyond what `app_store_setup_signing` manages
 - **TestFlight management** — `asc testflight` for beta group management, tester invitations, build distribution beyond what MCP exposes
 - **Analytics/finance** — `asc analytics`, `asc finance` for pulling reports
-- **Release management** — `asc releases`, `asc versions` for version-level operations (phased release, platform-specific versioning)
-- **Submission management** — `asc submit create`, `asc submit cancel` for creating/cancelling review submissions
+- **Release management** — `asc release`, `asc versions` (e.g. `asc versions phased-release`) for version-level operations
+- **Submission management** — `asc review submissions-create`, `asc submit cancel` for creating/cancelling review submissions
 - **Custom product pages** — `asc product-pages` for A/B testing store listings
 - **Xcode Cloud** — `asc xcode-cloud` for CI/CD workflow management
 - **Game Center** — `asc game-center` for leaderboards and achievements
-- **Offer codes** — `asc offer-codes` for subscription promotional codes
+- **Offer codes** — `asc subscriptions offers offer-codes` for subscription promotional codes
 - **Any operation not covered by an MCP tool** — check `asc --help` and `asc <command> --help` before resorting to other approaches
 
 ### Direct API calls (last resort only):
@@ -50,13 +50,13 @@ The `asc` CLI covers 60+ command groups — it almost certainly has what you nee
 
 | Task | MCP tool (preferred) | `asc` CLI (fallback/advanced) |
 |---|---|---|
-| Set app title & description | `asc_fill_form` tab="appInformation" | `asc metadata update --locale en-US --name "..." --description "..."` |
+| Set app title & description | `asc_fill_form` tab="appInformation" | `asc localizations update --version VERSION_ID --locale en-US --description "..."` |
 | Check if ready to submit | `get_tab_state` tab="ascOverview" | `asc versions list` + manual field checks |
-| Create a subscription | `asc_create_subscription` (one call) | `asc subscriptions create` + `asc subscriptions add-localization` + `asc pricing set` (three steps) |
+| Create a subscription | `asc_create_subscription` (one call) | `asc subscriptions create` + `asc subscriptions localizations create` + `asc subscriptions pricing` (three steps) |
 | List all builds | Not available via MCP | `asc builds list` |
-| Add beta testers | Not available via MCP | `asc testflight add-tester --email user@example.com` |
-| Upload IPA | `app_store_upload` (with polling) | `asc builds upload --path ./app.ipa` |
-| Get financial reports | Not available via MCP | `asc finance download --period 2026-01` |
+| Add beta testers | Not available via MCP | `asc testflight testers add --app APP_ID --email user@example.com --group "Beta"` |
+| Upload IPA | `app_store_upload` (with polling) | `asc builds upload --app APP_ID --ipa ./app.ipa` |
+| Get financial reports | Not available via MCP | `asc finance reports --vendor VENDOR_ID --report-type FINANCIAL --region ZZ --date 2026-01` |
 | Manage provisioning profiles | `app_store_setup_signing` (automated) | `asc profiles list`, `asc profiles create` (manual control) |
 
 ### Auth bridge

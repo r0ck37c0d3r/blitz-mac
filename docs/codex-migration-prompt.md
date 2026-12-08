@@ -21,7 +21,7 @@ The app must compile and run at every intermediate step. No big-bang rewrite.
 - `src/services/MCPToolExecutor.swift` — MCP tools call ASCManager, not AppStoreConnectService. Should be untouched.
 - `src/services/IrisService.swift` — private Apple API with cookie auth, completely separate from ASC JWT auth. Stays as-is.
 - Credentials stored at `~/.blitz/asc-credentials.json` (fields: `issuerId`, `keyId`, `privateKey`)
-- `CLAUDE.md` has the full architecture overview
+- `AGENTS.md` has the full architecture overview
 
 **ascd helper daemon** (`~/superapp/asc-cli/forks/App-Store-Connect-CLI-helper`):
 - Fork of `github.com/rudrankriyam/App-Store-Connect-CLI` with one additive commit (`5c4feee0`)

@@ -65,13 +65,84 @@ build_ascd_helper() {
         return 1
     fi
 
+    local ldflags
+    ldflags="$(ascd_version_ldflags "$source_dir")" || return 1
+
     mkdir -p "$output_dir"
     echo "Building ascd helper from $source_dir" >&2
+    # -trimpath drops local paths; -buildvcs=false stops Go embedding the
+    # enclosing repo's state (inside the submodule that is the Blitz checkout,
+    # which would change the binary on every Blitz commit). Version info comes
+    # from the ldflags above instead.
     (
         cd "$source_dir"
-        go build -o "$output_path" ./cmd/ascd
-    )
+        go build -trimpath -buildvcs=false -ldflags "$ldflags" -o "$output_path" ./cmd/ascd
+    ) || return 1
     printf '%s\n' "$output_path"
+}
+
+# Reads one key from deps/asc-helper-upstream.txt (key=value lines).
+asc_helper_upstream_value() {
+    local file="$ROOT_DIR/deps/asc-helper-upstream.txt"
+    [ -f "$file" ] || return 0
+    sed -n "s/^$1=//p" "$file" | head -1 | tr -d '[:space:]'
+}
+
+# Prints -X flags so `asc --version` reports
+# "<upstream release>+blitz-fork (commit: <fork commit>, date: <commit date>)".
+# Uses the commit date, not the build time, so rebuilds stay reproducible.
+ascd_version_ldflags() {
+    local source_dir="$1"
+    local default_dir="$ROOT_DIR/deps/App-Store-Connect-CLI-helper"
+    local is_default=0
+    if [ "$(cd "$source_dir" && pwd -P)" = "$(cd "$default_dir" 2>/dev/null && pwd -P)" ]; then
+        is_default=1
+    fi
+
+    local head_commit="" short_commit="unknown" commit_date="unknown"
+    if [ -e "$source_dir/.git" ] && head_commit="$(git -C "$source_dir" rev-parse HEAD 2>/dev/null)"; then
+        short_commit="$(git -C "$source_dir" rev-parse --short=12 HEAD)"
+        commit_date="$(TZ=UTC0 git -C "$source_dir" log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)"
+        if [ -n "$(git -C "$source_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+            short_commit="${short_commit}-dirty"
+        fi
+    else
+        head_commit=""
+        echo "WARNING: $source_dir is not a git checkout; ascd commit and date will be 'unknown'." >&2
+    fi
+
+    local upstream_version fork_commit
+    upstream_version="$(asc_helper_upstream_value upstream_version)"
+    fork_commit="$(asc_helper_upstream_value fork_commit)"
+
+    if [ -z "$upstream_version" ] || [ -z "$fork_commit" ]; then
+        echo "ERROR: deps/asc-helper-upstream.txt is missing upstream_version or fork_commit." >&2
+        echo "       It records which upstream asc release the helper fork is based on." >&2
+        echo "       See docs/asc-helper.md." >&2
+        return 1
+    fi
+
+    if [ "$head_commit" != "$fork_commit" ]; then
+        if [ "$is_default" = "1" ]; then
+            echo "ERROR: deps/App-Store-Connect-CLI-helper is at ${head_commit:-an unknown commit}," >&2
+            echo "       but deps/asc-helper-upstream.txt describes $fork_commit." >&2
+            echo "       Update deps/asc-helper-upstream.txt for the new pin (see docs/asc-helper.md)," >&2
+            echo "       or run: git submodule update --init --recursive" >&2
+            return 1
+        fi
+        echo "WARNING: $source_dir is not the pinned helper commit; its upstream base is unknown." >&2
+        echo "         asc --version will report 'unknown+blitz-fork'." >&2
+        upstream_version="unknown"
+    fi
+
+    printf '%s\n' "-X main.version=${upstream_version}+blitz-fork -X main.commit=${short_commit} -X main.date=${commit_date}"
+}
+
+# Prints the version a helper binary reports, with Blitz analytics and the
+# daemon's version override cleared so the check sends nothing.
+ascd_reported_version() {
+    env -u BLITZ_AGENT_SESSION -u ASC_HELPER_CLI_VERSION \
+        "$1" __ascd_run_cli__ --version 2>/dev/null | head -1 || true
 }
 
 verify_ascd_helper() {
@@ -182,9 +253,18 @@ if [ -n "$ASC_HELPER_BINARY" ]; then
         echo "       Expected the forked helper binary with the JSON-line long-lived protocol."
         exit 1
     fi
+    ASC_HELPER_VERSION="$(ascd_reported_version "$ASC_HELPER_BINARY")"
+    case "$ASC_HELPER_VERSION" in
+        ""|dev*)
+            echo "WARNING: ascd helper reports version '${ASC_HELPER_VERSION:-<none>}'."
+            echo "         A prebuilt BLITZ_ASCD_PATH binary keeps whatever version it was built with;"
+            echo "         build from source (see docs/asc-helper.md) to get a stamped version."
+            ;;
+    esac
     cp "$ASC_HELPER_BINARY" "$BUNDLE_DIR/Contents/Helpers/ascd"
     chmod 755 "$BUNDLE_DIR/Contents/Helpers/ascd"
     echo "Copied ascd helper into app bundle from $ASC_HELPER_BINARY"
+    echo "  ascd version: ${ASC_HELPER_VERSION:-<none>}"
 else
     echo "ERROR: ascd helper not found."
     echo "       Set BLITZ_ASCD_PATH to a built forked helper binary, or"

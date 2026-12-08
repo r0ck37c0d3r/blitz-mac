@@ -159,7 +159,7 @@ print(f'Issuer ID: {issuer_id}')
 print(f'Key ID: {key_id}')
 print()
 print('To use with asc CLI:')
-print(f'  asc auth login --key-id {key_id} --issuer-id {issuer_id} --private-key-path {p8_path}')
+print(f'  asc auth login --name {key_id} --key-id {key_id} --issuer-id {issuer_id} --private-key {p8_path}')
 print()
 print('WARNING: This .p8 file can only be downloaded ONCE. Keep it safe.')
 "

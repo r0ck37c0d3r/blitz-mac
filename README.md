@@ -50,7 +50,7 @@ https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
 | **TestFlight**             | Add testers, manage builds                                                                                       |
 | **iOS Simulator**          | Boot/shutdown, touch/swipe, live screen capture                                                                  |
 | **MCP server (~35 tools)** | Claude Code, Codex, Cursor, or any MCP client drives the full workflow                                           |
-| **[asc-cli](https://github.com/rudrankriyam/App-Store-Connect-CLI) (bundled)** | Scriptable CLI for edge-case ASC operations. Auto-installed, shared auth, available in every Blitz agent session |
+| **`asc` CLI (bundled)**    | Scriptable CLI for edge-case ASC operations: a Blitz fork of [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI) based on release 1.0.1. Auto-installed, shared auth, available in every Blitz agent session. [Details](docs/asc-helper.md) |
 
 ## Download Blitz
 
@@ -113,7 +113,7 @@ For signed builds, copy `.env.example` to `.env` and fill in your Apple Develope
 bash scripts/bundle.sh release
 ```
 
-The ASC helper binary bundled into the app is built from the pinned submodule at `deps/App-Store-Connect-CLI-helper`. If you need to override that source during development or CI, set `BLITZ_ASCD_SOURCE_DIR` or point `BLITZ_ASCD_PATH` at a prebuilt compatible helper binary.
+The bundled `ascd` helper (the `asc` command) is built from the pinned submodule at `deps/App-Store-Connect-CLI-helper`, a fork of [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI) by Rudrank Riyam that adds a long-lived helper mode for Blitz. `bundle.sh` stamps the upstream base release recorded in `deps/asc-helper-upstream.txt` into `asc --version`. To build from another source, set `BLITZ_ASCD_SOURCE_DIR`, or point `BLITZ_ASCD_PATH` at a prebuilt compatible helper binary. See [docs/asc-helper.md](docs/asc-helper.md) for what the fork changes, how it interacts with an `asc` you install yourself, and how to move the pin.
 
 ## Verify a release binary
 
@@ -139,7 +139,7 @@ All release binaries are built by the public [GitHub Actions workflow](.github/w
 ## Security and privacy
 
 - **Minimal telemetry in official releases only.** GitHub release builds may embed a build-time analytics endpoint and token and send anonymous product telemetry. Source builds, forks, and debug builds stay off by default unless you explicitly embed analytics config while bundling.
-- **What official telemetry records.** App launches, Blitz project type inventory/create/import events, and MCP/App Store Connect tool usage events. Each event includes an anonymous device ID stored at `~/.blitz/analytics/device-id`, app version, OS version, event name, timestamp, and when applicable `source` (`blitz_managed` or `agent_direct`), normalized command type, success, and duration.
+- **What official telemetry records.** App launches, Blitz project type inventory/create/import events, MCP/App Store Connect tool usage events, and `asc` commands run in agent sessions that Blitz launches (sent by the bundled helper; [details](docs/asc-helper.md#analytics-sent-by-the-helper)). Each event includes an anonymous device ID stored at `~/.blitz/analytics/device-id`, app version, OS version, event name, timestamp, and when applicable `source` (`blitz_managed` or `agent_direct`), normalized command type, success, and duration.
 - **What official telemetry never records.** No project names, paths, bundle IDs, CLI args, App Store Connect form values, file names, prompts, terminal contents, or user content.
 - **App Wall sync is opt-in.** If you enable App Wall sync, Blitz sends the selected apps' public store listing metadata and submission history to the App Wall backend. Reviewer feedback is only sent when `Share reviewer feedback` is enabled.
 - **Network requests depend on the features you use.** Beyond the optional anonymous telemetry above, Blitz may talk to a build-time-configured analytics ingest endpoint in official release builds, Apple's App Store Connect API, GitHub's releases API for update checks, the npm registry during install/update to refresh `@blitzdev/iphone-mcp`, and the App Wall backend when App Wall sync is enabled.
@@ -148,7 +148,7 @@ All release binaries are built by the public [GitHub Actions workflow](.github/w
 
 ## Architecture
 
-Single-target SwiftUI app built with Swift Package Manager. All source lives in `src/`. See [CLAUDE.md](CLAUDE.md) for detailed architecture documentation.
+Single-target SwiftUI app built with Swift Package Manager. All source lives in `src/`. See [AGENTS.md](AGENTS.md) for detailed architecture documentation.
 
 ## Contributor TODO
 
