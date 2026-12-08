@@ -1,210 +1,154 @@
 <div align="center">
   <img src=".github/assets/logo.png" width="100" />
   <h1>Blitz</h1>
-  <p>
-Native macOS App Store Connect tool with MCP. Submit iOS apps, manage IAPs, and automate App Store submission with AI agents.
-
-  MCPに対応したmacOSネイティブのApp Store Connectツール。iOSアプリの提出・IAP管理・App Store提出プロセスの自動化をAIエージェントで実現
-</p>
-
-  [![Website](https://img.shields.io/badge/blitz.dev-website-black)](https://blitz-mac.com/)
-  [![Discord](https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/wJQ6dA95S6)
-  [![License](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+  <p>Native macOS app for iOS development and App Store Connect, with an MCP server for coding agents.</p>
 </div>
 
-<br />
+This is an independently maintained fork of [blitzdotdev/blitz-mac](https://github.com/blitzdotdev/blitz-mac). It is not affiliated with the original authors. The upstream project has had no code changes since May 2026 and does not respond to pull requests.
 
-<div align="center">
-  <img src=".github/assets/hero.png" width="600" />
-</div>
+## What this fork changes
 
-<br />
+- Simulator taps and swipes work under Xcode 27 (idb companion v1.8.0); idb failures are reported instead of ignored. See [docs/idb-companion.md](docs/idb-companion.md).
+- App Store Connect API calls are native Swift; the bundled, modified `asc` helper is gone. See [docs/asc.md](docs/asc.md).
+- Agents get the unmodified community [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI) at a pinned, checksum-verified release, with its telemetry off.
+- No telemetry. The App Wall is removed.
+- Agent launches leave no Blitz variables in your shell. Credential files are owner-only.
+- The detached `iphone-mcp` server stops when its MCP client exits.
+- The updater reads only this fork's releases. A separate dev build (`Blitz Dev.app`) can sit next to the release build.
 
-Blitz is a native macOS app for submitting iOS apps to **App Store Connect** using AI agents. It gives Claude Code (or any MCP client) full control over the iOS development lifecycle: running simulators, configuring in-app purchases, uploading screenshots, and triggering App Store review submissions, all from a single native macOS GUI.
+## Run it locally
 
-If you are fighting App Store Connect to get your app submitted, Blitz automates the painful parts.
+This fork publishes no prebuilt downloads or installer packages. Build it from source.
 
-<p>―</p>
+### Requirements
 
-AIエージェントを活用してiOSアプリをApp Store Connectに提出するmacOSネイティブアプリ、Blitz。
+- macOS 14 or later.
+- Xcode 16 or later (full Xcode, not only the Command Line Tools), with an iOS Simulator runtime installed.
+- Apple silicon for simulator taps and swipes under Xcode 27. Intel Macs get idb companion v1.1.8, which cannot send touch input with Xcode 27.
+- No Apple Developer account. Builds are signed ad hoc unless you set `APPLE_SIGNING_IDENTITY`.
+- Node.js is not needed to build. The app's Node runtime is installed by the setup script below.
 
-このアプリを使えば、Claude Code（または任意のMCPクライアント）から、iOS開発ライフサイクル全体を完全に制御できます。シミュレータの実行、アプリ内課金の設定、スクリーンショットのアップロード、App Storeへの審査提出まで、すべて単一のmacOSネイティブGUIから実行できます。
-
-App Store Connectでのアプリ提出に苦労しているなら、Blitzがその面倒な作業を自動化します。
-
-<div align="center">
-  <img src=".github/assets/before-after.png" width="800" />
-</div>
-
-### Demo: submitting an app to App Store Connect for review
-
-https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
-
-### Features
-
-| Features                   |                                                                                                                  |
-|----------------------------|------------------------------------------------------------------------------------------------------------------|
-| **App Store Connect**      | Submit for review, manage versions, pricing, listings                                                            |
-| **In-app purchases**       | Create IAPs and subscriptions, attach to versions before submission                                              |
-| **Screenshots**            | Upload all required device sizes across locales                                                                  |
-| **TestFlight**             | Add testers, manage builds                                                                                       |
-| **iOS Simulator**          | Boot/shutdown, touch/swipe, live screen capture                                                                  |
-| **MCP server (~35 tools)** | Claude Code, Codex, Cursor, or any MCP client drives the full workflow                                           |
-| **`asc` CLI**              | `asc` command in Blitz agent sessions, signed in with the API key you entered in Blitz. Runs the [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI), which Blitz downloads at a pinned, checksum-verified release on first launch. [Details](docs/asc.md) |
-
-## Download Blitz
-
-[Download from blitz-mac.com](https://blitz-mac.com)
-
-## Need a backend?
-
-We launched [**teeny CLI**](https://teenybase.com), a CLI that lets your agent define a complete backend in one TypeScript file and deploy to Cloudflare's infra. Your agent handles everything:
-- **Auth**: sign-up/sign-in users in with Google, GitHub, Discord, or email/password
-- **Database**: store and query your app's data with row-level security so users only see their own
-- **File storage**: upload and serve files from Cloudflare R2, serve up to 10GB of content to your customers
-- **Server logic**: write arbitrary endpoints to handle Stripe payments, rate limits, and custom business logic your app needs
-
-You get up to 5 free backends you can deploy when you register in the terminal via ```teeny register```. Each free backend gives you: 
-- 1M requests/month (Cloudflare Worker)
-- 100MB SQLite database (Cloudflare D1)
-- 10GB file storage (Cloudflare R2)
-
-That's enough to cover 5 apps with 1K daily active users without paying a cent.
-
-Install with
+### Build and open
 
 ```bash
-npm install -g teenybase
-```
-
-Then tell your agent
-```text
-Use teeny cli (run `teeny docs` first to learn about teenybase) to add a backend to this project.
-```
-
-## Build Blitz from source
-
-**Requirements:** macOS 14+ · Xcode 16+ · Node.js 18+
-
-```bash
-# Clone
 git clone https://github.com/r0ck37c0d3r/blitz-mac.git
 cd blitz-mac
 
-# Debug build
-swift build
-
-# Release build
-swift build -c release
-
-# Bundle as .app (ad-hoc signed)
-bash scripts/bundle.sh release
-
-# The app is at .build/Blitz.app
-open .build/Blitz.app
-
-# Dev bundle: .build/Blitz Dev.app (com.blitz.macos.dev), never auto-updates
+# Dev build: .build/Blitz Dev.app (bundle id com.blitz.macos.dev, never auto-updates)
 bash scripts/bundle.sh debug
+open ".build/Blitz Dev.app"
+
+# Release build: .build/Blitz.app (bundle id com.blitz.macos)
+bash scripts/bundle.sh release
+open .build/Blitz.app
 ```
 
-`Blitz Dev.app` is a separate app to macOS (own Screen Recording grant, own defaults), but it shares `~/.blitz` and the MCP socket with `Blitz.app`, so run only one of them at a time. Without `APPLE_SIGNING_IDENTITY` the bundle is ad-hoc signed and macOS may ask for Screen Recording again after each rebuild; the script prints which signature it used.
+To keep the release build, quit Blitz and copy it to `/Applications`, replacing any older copy:
 
-For signed builds, copy `.env.example` to `.env` and fill in your Apple Developer credentials, then run:
+```bash
+rm -rf /Applications/Blitz.app
+ditto .build/Blitz.app /Applications/Blitz.app
+```
+
+### Install the simulator tools (once)
+
+A build opened from `.build` does not install the tools that the installer package normally sets up, and the app does not install them itself. Without them, simulator taps and swipes fail and the `blitz-iphone` MCP server does not start. Screen capture, App Store Connect and the `asc` CLI work without them.
+
+Run the package's setup script once as your own user (not with `sudo`):
+
+```bash
+bash scripts/pkg-scripts/postinstall
+```
+
+It installs into `~/.blitz`:
+
+| Piece | Location |
+| --- | --- |
+| Node.js 22.16.0 | `~/.blitz/node-runtime` |
+| `@blitzdev/iphone-mcp` (latest from npm) | `~/.blitz/node-runtime/bin/iphone-mcp` |
+| Python 3.12 and fb-idb 1.1.7 | `~/.blitz/python` |
+| idb companion (v1.8.0 on Apple silicon, v1.1.8 on Intel) | `~/.blitz/idb-companion` |
+
+It writes its log to `/tmp/blitz_install.log`. At the end it quits a running `Blitz.app` and opens `/Applications/Blitz.app` if that exists. Run it again to update `iphone-mcp` or after the idb companion pin changes.
+
+Alternatively, build an unsigned installer package and install it, which runs the same setup plus Xcode checks (this is what `npm run install:local` does):
 
 ```bash
 bash scripts/bundle.sh release
+bash scripts/build-pkg.sh
+sudo installer -pkg build/Blitz-*.pkg -target /
 ```
 
-Blitz calls the App Store Connect API directly from Swift; see [docs/asc.md](docs/asc.md).
+### Signing and running both builds
 
-## Verify a release binary
+- With ad-hoc signing, macOS may ask again for Screen Recording permission after each rebuild. For a stable signature, set `APPLE_SIGNING_IDENTITY` to a certificate in your keychain, or copy `.env.example` to `.env` and fill it in. `bundle.sh` prints which signature it used.
+- `Blitz Dev.app` and `Blitz.app` have separate permissions and settings, but they share `~/.blitz` and the MCP socket. Run one at a time.
 
-Every GitHub release includes `SHA256SUMS.txt` with checksums of the CI-built binary. To verify:
+## What Blitz does
 
-**Option 1: Check a downloaded binary against release checksums**
-```bash
-# Download both Blitz.app.zip and SHA256SUMS.txt from the GitHub release
-shasum -a 256 -c SHA256SUMS.txt
-```
+<div align="center">
+  <img src=".github/assets/hero.png" width="600" />
+  <p><sub>Screenshot from an earlier version; the sidebar has changed since.</sub></p>
+</div>
 
-**Option 2: Build from source and compare**
-```bash
-bash scripts/verify-build.sh v1.0.20
-```
+| Feature | |
+| --- | --- |
+| **App Store Connect** | App information, pricing, versions, submission for review, review status and rejection feedback |
+| **In-app purchases** | Create IAPs and subscriptions, attach them to a version before submission |
+| **Screenshots** | Upload screenshots per device size and locale |
+| **TestFlight** | Builds, tester groups, beta information, feedback |
+| **Insights** | Analytics and customer reviews |
+| **iOS Simulator** | Boot and shut down, live screen capture, touch and swipe |
+| **MCP server (37 tools)** | Coding agents drive navigation, projects, simulator, App Store Connect forms, screenshots, and the build, sign and upload pipeline |
+| **`asc` CLI** | `asc` command in Blitz agent sessions, signed in with the API key you entered in Blitz. Runs the [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI), which Blitz downloads at a pinned, checksum-verified release at launch. [Details](docs/asc.md) |
 
-This builds the app locally and compares the main executable checksum against the release. CI builds use ad-hoc signing, so checksums match when you build with the same toolchain.
+Demo of submitting an app for review, recorded by the original project on an earlier version:
 
-**Option 3: Inspect the CI build yourself**
+https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
 
-All release binaries are built by the public [GitHub Actions workflow](.github/workflows/build.yml). The workflow is transparent — you can audit every step and verify that the published artifact matches what the workflow produced.
+## MCP setup
+
+Blitz configures agents for you. For each project it opens, creates or imports, it writes `.mcp.json` (Claude Code), `.codex/config.toml` (Codex) and `opencode.json` (OpenCode) with two servers:
+
+- `blitz-macos`: the app's own tools, served by `~/.blitz/blitz-macos-mcp`, which Blitz copies there at launch. It talks to the running app over a Unix socket.
+- `blitz-iphone`: simulator and device interaction from `@blitzdev/iphone-mcp` (needs the setup script above).
+
+For another MCP client, add a stdio server whose command is `~/.blitz/blitz-macos-mcp` (absolute path). Tools that change something ask for approval in the app. Start Claude Code or Codex in Blitz's built-in terminal or in your own.
+
+## Still depends on upstream
+
+- `@blitzdev/iphone-mcp` (npm): the `blitz-iphone` MCP server. The setup script installs the latest version; if it is missing, agent configs fall back to `npx -y @blitzdev/iphone-mcp`.
+- [blitzdotdev/app-store-review-agent](https://github.com/blitzdotdev/app-store-review-agent): a reviewer agent that Blitz clones into each project's `.claude/` when the project is opened, created or imported, and updates with `git pull` after that.
+
+Plans to fork these are in [docs/TODO.md](docs/TODO.md).
+
+## Known issues
+
+- `@blitzdev/iphone-mcp` reports failed taps and swipes as success. Blitz's own simulator input reports failures. See [docs/idb-companion.md](docs/idb-companion.md).
 
 ## Security and privacy
 
-- **No telemetry.** This build sends no analytics or usage data, and runs the `asc` CLI with its usage telemetry off (`DO_NOT_TRACK=1`).
-- **Network requests depend on the features you use.** Blitz talks to Apple's App Store Connect API, GitHub's releases API for update checks (release builds only, against `r0ck37c0d3r/blitz-mac`), GitHub release downloads on first launch for one pinned, checksum-verified `asc` CLI binary (again when the pin moves), and the npm registry during install/update to refresh `@blitzdev/iphone-mcp`.
-- **MCP server is local-only.** The built-in MCP server listens on a Unix socket (`/tmp/blitz-mcp-<uid>.sock`), not on a network port.
+- **No telemetry.** Blitz sends no analytics or usage data, and runs the `asc` CLI with its usage telemetry off (`DO_NOT_TRACK=1`).
+- **Network requests depend on the features you use.**
+  - The app: Apple's App Store Connect API and website (and Apple ID sign-in, if you use the web session); GitHub at launch for the pinned `asc` CLI binary; GitHub for update checks (release build only, against `r0ck37c0d3r/blitz-mac`); `git clone`/`git pull` of `blitzdotdev/app-store-review-agent` and `rorkai/app-store-connect-cli-skills` into each project you open.
+  - The setup script: nodejs.org, the npm registry, GitHub (Python build, idb companion) and PyPI (fb-idb).
+- **The MCP server is local only.** It listens on a Unix socket (`/tmp/blitz-mcp-<uid>.sock`), not on a network port.
 - **Credential files are owner-only.** Files holding App Store Connect keys or web sessions (`~/.blitz/asc-credentials.json`, `~/.blitz/asc-agent/`, signing keys in `~/.blitz/signing/`) are written as mode 0600 in 0700 folders; older files are tightened at launch.
-- **No access to sensitive data.** The app does not access your contacts, photos, location, or any personal data. Screen capture is limited to the iOS Simulator window.
+- **Screen capture** is limited to the iOS Simulator window. The app does not read contacts, photos or location.
 
-## Architecture
+## Development
 
-Single-target SwiftUI app built with Swift Package Manager. All source lives in `src/`. See [AGENTS.md](AGENTS.md) for detailed architecture documentation.
+Single-target SwiftUI app built with Swift Package Manager; all app source is in `src/`. Architecture, commands and conventions are in [AGENTS.md](AGENTS.md).
 
-## Contributor TODO
+```bash
+swift build
+swift test
+```
 
-- Improve auto-update performance and UX. The current `.app.zip` update path runs embedded `preinstall`/`postinstall` scripts during in-app updates, which can re-run heavyweight setup like Python, `idb`, and simulator checks. The preferred fix is a fast app-replacement path for normal updates, with toolchain repair/checks moved to first launch or background maintenance, plus real progress reporting during download/install.
+The **Build & Verify** workflow ([.github/workflows/build.yml](.github/workflows/build.yml)) builds ad-hoc signed bundles for arm64 and Intel on pushes to `master` and on pull requests, without secrets. Its release job needs Apple signing and notarization secrets, which this fork does not have, so it does not publish releases.
 
-## License
+## Credits and license
 
-[Apache License 2.0](LICENSE)
+Blitz was created by Minjune Song and Palash Bansal ([blitzdotdev/blitz-mac](https://github.com/blitzdotdev/blitz-mac)). This fork keeps their copyright and license.
 
----
-
-## FAQ
-
-### How long does App Store review take?
-
-Typically 1–2 days for iOS apps, though this varies. The Mac App Store has been running slower (5–10 days in early 2026). [Runway publishes live review time data](https://www.runway.team/appreviewtimes) updated continuously. Submitting on weekdays and avoiding major Apple event windows (WWDC, product launches) tends to reduce wait times. Expedited review is available for critical bug fixes via App Store Connect.
-
-### What are the most common App Store rejection reasons?
-
-Generally, top rejection reasons are:
-- **Crashes and bugs.** The app crashes during review or has obvious bugs. Always test on a real device before submitting.
-- **Incomplete or placeholder content.** The app has "lorem ipsum" text, grayed-out buttons, or features that don't work.
-- **Inaccurate metadata.** The description, screenshots, or keywords don't match what the app actually does.
-- **Privacy policy missing.** Any app that collects user data (or uses any third-party SDK that does) must include a privacy policy URL in App Store Connect and link to it from within the app.
-- **In-app purchase not attached.** IAPs must be in "Ready to Submit" state and explicitly attached to the app version before submission.
-- **Guideline 4.0 (Design).** UI doesn't meet iOS Human Interface Guidelines, or the app is a thin wrapper around a website.
-
-To detect rejections in your app before submitting, try the [Reviewer Agent](https://github.com/blitzdotdev/app-store-review-agent) which roleplays as an App Store reviewer following all the 100+ guidelines.
-
-### Can I automate App Store Connect?
-
-Yes. Blitz's built-in MCP server lets Claude Code or any AI agent drive the entire App Store Connect submission workflow: filling forms, uploading screenshots, configuring IAPs, and submitting for review, using natural language instructions. Apple also provides the [App Store Connect API](https://developer.apple.com/app-store-connect/api/) for direct automation.
-
-### How do I set up in-app purchases in App Store Connect?
-
-1. In App Store Connect, go to your app → **Monetization** → **In-App Purchases**
-2. Create each product (consumable, non-consumable, or auto-renewable subscription), set the product ID, reference name, price, and localized display name/description
-3. Set the product status to **Ready to Submit**
-4. Before submitting your app version for review, go to the version page and attach each IAP under **In-App Purchases and Subscriptions**
-
-Blitz handles steps 2–4 natively, including attaching IAPs to the version. This is the step most developers miss, which causes rejections.
-
-### How do I add screenshots for App Store submission?
-
-Blitz supports three display types: iPhone 6.7", iPad Pro 12.9", and Mac. Required pixel dimensions:
-
-- **iPhone 6.7"**: 1290×2796, 1284×2778, 1242×2688, or 1260×2736
-- **iPad Pro 12.9"**: 2048×2732
-- **Mac**: 1280×800, 1440×900, 2560×1600, or 2880×1800
-
-Capture screenshots from the iOS Simulator, then drag them into Blitz's screenshot track or let Claude Code manipulate slots directly with `screenshots_put_track_slot`, `screenshots_remove_track_slot`, `screenshots_reorder_track`, and `screenshots_save`.
-
-### Why does my app keep getting rejected?
-
-The most frequent causes beyond the list above: missing or broken deep links listed in the metadata, sign-in credentials not provided to the reviewer (add a demo account in App Store Connect), and entitlements that don't match what the app actually uses. Review [Apple's App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/) and run through [Adapty's pre-submission checklist](https://adapty.io/blog/how-to-pass-app-store-review/) before each submission.
-
-### Does Blitz work with Claude Code and Codex?
-
-Yes. Blitz works with both Claude Code and Codex. Install Blitz, launch it, and you can either launch Claude Code/Codex in the built-in terminal or externally. Claude Code/Codex can then control simulators, generate tests, and submit to App Store Connect without leaving the terminal.
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and third-party software.
