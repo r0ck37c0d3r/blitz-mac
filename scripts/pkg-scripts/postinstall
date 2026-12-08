@@ -230,20 +230,148 @@ echo "TIMING: create user dirs took $(( $(date +%s) - T_STEP ))s" >> "$LOG"
 # Install Python 3 + idb (Facebook iOS Development Bridge)
 # ============================================================================
 
-T_IDB_START=$(date +%s)
-if [ "${BLITZ_UPDATE_CONTEXT:-}" = "auto-update" ]; then
-    echo "Skipping Python and idb bootstrap during auto-update" >> "$LOG"
-    echo "TIMING: python + idb took 0s" >> "$LOG"
-else
-    BLITZ_PYTHON_DIR="$CONSOLE_HOME/.blitz/python"
-    BLITZ_IDB_COMPANION_DIR="$CONSOLE_HOME/.blitz/idb-companion"
-    IDB_COMPANION_BIN="$BLITZ_IDB_COMPANION_DIR/bin/idb_companion"
-    IDB_CLI_PATH="$BLITZ_PYTHON_DIR/bin/idb"
+# Install or upgrade idb_companion in ~/.blitz/idb-companion.
+# See docs/idb-companion.md. bin/idb_companion is the stable entry point that
+# Blitz, @blitzdev/iphone-mcp and `idb --companion-path` all call; the
+# marker file records which pinned build is installed, so a stale build is
+# replaced and a current one is left alone. The new build is staged and
+# verified next to the old one and swapped in only once complete; the old
+# build is kept as ~/.blitz/idb-companion-<version>.bak.
+install_idb_companion() {
+    local blitz_root="$CONSOLE_HOME/.blitz"
+    local dir="$blitz_root/idb-companion"
+    local marker_name=".blitz-idb-companion-version"
+    local want url sha strip layout
+    case "$(uname -m)" in
+        arm64)
+            # meta/idb v1.8.0 finds SimulatorKit in Xcode 27's SharedFrameworks.
+            want="1.8.0"
+            url="https://github.com/meta/idb/releases/download/v1.8.0/idb-companion.macos-arm64.tar.gz"
+            sha="0c6712efea15926e163160bce2295c02a01dd26b2e488089536e2f18028c4c3a"
+            strip=0
+            layout=flat
+            ;;
+        *)
+            # No Intel build after v1.1.8; it predates Xcode 27's SimulatorKit move.
+            want="1.1.8"
+            url="https://github.com/facebook/idb/releases/download/v1.1.8/idb-companion.universal.tar.gz"
+            sha="3b72cc6a9a5b1a22a188205a84090d3a294347a846180efd755cf1a3c848e3e7"
+            strip=1
+            layout=bin
+            ;;
+    esac
 
-    if [ -x "$IDB_CLI_PATH" ] && "$IDB_CLI_PATH" --help >/dev/null 2>&1; then
-        echo "OK: idb already installed at $IDB_CLI_PATH" >> "$LOG"
+    local have=""
+    if [ -f "$dir/$marker_name" ]; then
+        have=$(head -n 1 "$dir/$marker_name" 2>/dev/null)
+    elif [ -x "$dir/bin/idb_companion" ] && [ -d "$dir/Frameworks/FBControlCore.framework" ]; then
+        # Installs made before the marker existed were always v1.1.8 universal.
+        have="1.1.8"
+    fi
+    if [ "$have" = "$want" ] && [ -x "$dir/bin/idb_companion" ]; then
+        echo "OK: idb-companion $want already installed at $dir" >> "$LOG"
+        return 0
+    fi
+
+    echo "Installing idb-companion $want (found: ${have:-none})..." >> "$LOG"
+    local stage="$blitz_root/.idb-companion-staging"
+    local tgz="$blitz_root/.idb-companion-download.tar.gz"
+    rm -rf "${stage:?}" "${tgz:?}"
+    mkdir -p "$stage" || return 1
+
+    if ! curl -fsSL "$url" -o "$tgz" 2>> "$LOG"; then
+        echo "WARNING: Failed to download idb-companion from $url; keeping existing install" >> "$LOG"
+        rm -rf "${stage:?}" "${tgz:?}"
+        return 1
+    fi
+    local actual
+    actual=$(shasum -a 256 "$tgz" | awk '{print $1}')
+    if [ "$actual" != "$sha" ]; then
+        echo "WARNING: idb-companion checksum mismatch (got $actual, want $sha); keeping existing install" >> "$LOG"
+        rm -rf "${stage:?}" "${tgz:?}"
+        return 1
+    fi
+    if ! tar -xzf "$tgz" -C "$stage" --strip-components="$strip" 2>> "$LOG"; then
+        echo "WARNING: Failed to extract idb-companion; keeping existing install" >> "$LOG"
+        rm -rf "${stage:?}" "${tgz:?}"
+        return 1
+    fi
+    rm -f "${tgz:?}"
+
+    if [ "$layout" = flat ]; then
+        # The flat build resolves Resources/ and its bundles relative to its
+        # own location, so bin/idb_companion execs it in place (same pid).
+        mkdir -p "$stage/bin"
+        cat > "$stage/bin/idb_companion" <<'WRAPPER'
+#!/bin/bash
+# Stable entry point installed by Blitz. See docs/idb-companion.md in the Blitz repo.
+exec "$(cd "$(dirname "$0")/.." && pwd -P)/idb_companion" "$@"
+WRAPPER
+        chmod 755 "$stage/bin/idb_companion"
+        if [ ! -x "$stage/idb_companion" ]; then
+            echo "WARNING: idb-companion archive has no idb_companion binary; keeping existing install" >> "$LOG"
+            rm -rf "${stage:?}"
+            return 1
+        fi
+    fi
+    if [ ! -x "$stage/bin/idb_companion" ]; then
+        echo "WARNING: idb-companion archive has no bin/idb_companion; keeping existing install" >> "$LOG"
+        rm -rf "${stage:?}"
+        return 1
+    fi
+    printf '%s\n' "$want" > "$stage/$marker_name"
+    if [ "$IS_ROOT" = true ]; then chown -R "$CONSOLE_USER" "$stage"; fi
+
+    # Companions started from the old build keep serving the old (broken)
+    # binary until they exit, and idb reuses them through /tmp/idb/state.
+    pkill -f "^$dir/" 2>/dev/null || true
+
+    local backup=""
+    if [ -e "$dir" ]; then
+        backup="$blitz_root/idb-companion-${have:-unknown}.bak"
+        rm -rf "${backup:?}"
+        if ! mv "$dir" "$backup"; then
+            echo "WARNING: Could not move old idb-companion aside; keeping it" >> "$LOG"
+            rm -rf "${stage:?}"
+            return 1
+        fi
+    fi
+    if ! mv "$stage" "$dir"; then
+        echo "WARNING: Could not move new idb-companion into place; restoring old one" >> "$LOG"
+        if [ -n "$backup" ]; then mv "$backup" "$dir"; fi
+        rm -rf "${stage:?}"
+        return 1
+    fi
+
+    # Forget companions recorded in /tmp/idb/state (now dead or stale).
+    # `idb kill` clears the state first, then raises on already-dead pids;
+    # that error is harmless, so its output is discarded.
+    if [ -x "$blitz_root/python/bin/idb" ]; then
+        run_as_user "$blitz_root/python/bin/idb" kill > /dev/null 2>&1 || true
+    fi
+    echo "idb-companion $want installed to $dir${backup:+ (previous build kept at $backup)}" >> "$LOG"
+}
+
+T_IDB_START=$(date +%s)
+BLITZ_PYTHON_DIR="$CONSOLE_HOME/.blitz/python"
+IDB_CLI_PATH="$BLITZ_PYTHON_DIR/bin/idb"
+# fb-idb client version verified against the companion builds above.
+FB_IDB_VERSION="1.1.7"
+
+if [ "${BLITZ_UPDATE_CONTEXT:-}" = "auto-update" ]; then
+    # Auto-update skips the heavy Python bootstrap, but a stale companion is
+    # one download and is how existing users get companion fixes.
+    echo "Auto-update: skipping Python + fb-idb bootstrap, checking idb-companion only" >> "$LOG"
+    install_idb_companion || true
+else
+    INSTALLED_FB_IDB=""
+    if [ -x "$BLITZ_PYTHON_DIR/bin/python3" ]; then
+        INSTALLED_FB_IDB=$("$BLITZ_PYTHON_DIR/bin/python3" -c 'import importlib.metadata as m; print(m.version("fb-idb"))' 2>/dev/null || echo "")
+    fi
+    if [ -x "$IDB_CLI_PATH" ] && [ "$INSTALLED_FB_IDB" = "$FB_IDB_VERSION" ]; then
+        echo "OK: fb-idb $FB_IDB_VERSION already installed at $IDB_CLI_PATH" >> "$LOG"
     else
-        echo "Installing Python 3 + idb..." >> "$LOG"
+        echo "Installing Python 3 + fb-idb $FB_IDB_VERSION (found: ${INSTALLED_FB_IDB:-none})..." >> "$LOG"
         show_progress "Installing idb (iOS Development Bridge)..."
 
         # [1] Download pre-built Python 3
@@ -274,37 +402,14 @@ else
             echo "OK: Python 3 already installed at $BLITZ_PYTHON_DIR/bin/python3" >> "$LOG"
         fi
 
-        # [2] Download pre-built idb-companion
-        if [ ! -x "$IDB_COMPANION_BIN" ]; then
-            echo "Downloading idb-companion..." >> "$LOG"
-            IDB_COMPANION_URL="https://github.com/facebook/idb/releases/download/v1.1.8/idb-companion.universal.tar.gz"
-
-            IDB_TMP="/tmp/blitz-idb-companion-$$"
-            rm -rf "$IDB_TMP"
-            mkdir -p "$IDB_TMP"
-
-            if curl -fsSL "$IDB_COMPANION_URL" -o "$IDB_TMP/idb-companion.tar.gz" 2>> "$LOG"; then
-                mkdir -p "$BLITZ_IDB_COMPANION_DIR"
-                tar -xzf "$IDB_TMP/idb-companion.tar.gz" -C "$BLITZ_IDB_COMPANION_DIR" --strip-components=1 2>> "$LOG"
-                if [ "$IS_ROOT" = true ]; then chown -R "$CONSOLE_USER" "$BLITZ_IDB_COMPANION_DIR"; fi
-                echo "idb-companion installed to $BLITZ_IDB_COMPANION_DIR" >> "$LOG"
-            else
-                echo "WARNING: Failed to download idb-companion" >> "$LOG"
-            fi
-
-            rm -rf "$IDB_TMP"
-        else
-            echo "OK: idb-companion already installed at $IDB_COMPANION_BIN" >> "$LOG"
-        fi
-
-        # [3] pip install fb-idb
+        # [2] pip install the pinned fb-idb client
         if [ -x "$BLITZ_PYTHON_DIR/bin/pip3" ]; then
-            echo "Installing fb-idb via pip..." >> "$LOG"
+            echo "Installing fb-idb $FB_IDB_VERSION via pip..." >> "$LOG"
             if run_as_user \
-                "$BLITZ_PYTHON_DIR/bin/pip3" install fb-idb > /dev/null 2>> "$LOG"; then
-                echo "fb-idb installed successfully" >> "$LOG"
+                "$BLITZ_PYTHON_DIR/bin/pip3" install "fb-idb==$FB_IDB_VERSION" > /dev/null 2>> "$LOG"; then
+                echo "fb-idb $FB_IDB_VERSION installed successfully" >> "$LOG"
             else
-                echo "WARNING: pip install fb-idb failed" >> "$LOG"
+                echo "WARNING: pip install fb-idb==$FB_IDB_VERSION failed" >> "$LOG"
             fi
         else
             echo "WARNING: pip3 not found, cannot install fb-idb" >> "$LOG"
@@ -316,8 +421,11 @@ else
             echo "WARNING: idb CLI not found at $IDB_CLI_PATH after installation" >> "$LOG"
         fi
     fi
-    echo "TIMING: python + idb took $(( $(date +%s) - T_IDB_START ))s" >> "$LOG"
+
+    # Independent of whether the idb CLI was already present.
+    install_idb_companion || true
 fi
+echo "TIMING: python + idb took $(( $(date +%s) - T_IDB_START ))s" >> "$LOG"
 
 # ============================================================================
 # Launch Blitz.app

@@ -3,8 +3,7 @@ import Foundation
 /// Protocol for interacting with idb (iOS Development Bridge)
 /// Uses a persistent `idb shell` process for low-latency command execution
 actor IDBClient {
-    private var shellProcess: Process?
-    private var stdinPipe: Pipe?
+    private var shell: IDBShellSession?
     private var udid: String?
 
     init() {}
@@ -35,16 +34,17 @@ actor IDBClient {
     private static let idbPath = resolveIdbPath()
     private static let companionPath = resolveCompanionPath()
 
-    /// Ensure we have a running shell process for the given UDID
-    private func ensureShell(udid: String) async throws {
-        if self.udid == udid, shellProcess != nil, shellProcess?.isRunning == true {
-            return
+    /// Seconds to wait for a shell command's answer, on top of any gesture duration.
+    private static let baseTimeout: Double = 15
+
+    /// Return a running shell for the given UDID, starting one if needed
+    private func ensureShell(udid: String) throws -> IDBShellSession {
+        if self.udid == udid, let shell, shell.isRunning {
+            return shell
         }
 
-        // Kill existing shell
-        shellProcess?.terminate()
-        shellProcess = nil
-        stdinPipe = nil
+        shell?.terminate()
+        shell = nil
 
         var args: [String] = []
         if let companionPath = Self.companionPath {
@@ -52,35 +52,17 @@ actor IDBClient {
         }
         args.append(contentsOf: ["shell", "--no-prompt", "--udid", udid])
 
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: Self.idbPath)
-        process.arguments = args
-
-        let stdin = Pipe()
-        process.standardInput = stdin
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-
-        try process.run()
-
-        // Give the shell a moment to initialize
-        try await Task.sleep(for: .milliseconds(500))
-
-        self.shellProcess = process
-        self.stdinPipe = stdin
+        let session = try IDBShellSession(executable: Self.idbPath, arguments: args)
+        self.shell = session
         self.udid = udid
+        return session
     }
 
-    /// Send a command through the shell's stdin
-    private func runInShell(udid: String, command: String) async throws {
-        try await ensureShell(udid: udid)
-
-        guard let stdin = stdinPipe else {
-            throw IDBError.shellNotAvailable
-        }
-
-        let data = (command + "\n").data(using: .utf8)!
-        stdin.fileHandleForWriting.write(data)
+    /// Send a command through the persistent shell and wait for idb's answer.
+    /// Throws if idb reports failure, the shell exits, or no answer arrives in time.
+    private func runInShell(udid: String, command: String, extraTimeout: Double = 0) async throws {
+        let session = try ensureShell(udid: udid)
+        try await session.send(command, timeout: Self.baseTimeout + extraTimeout)
     }
 
     /// Run a direct idb command (not through shell) and return output
@@ -102,7 +84,7 @@ actor IDBClient {
             cmd += " --duration \(duration)"
         }
         cmd += " --json"
-        try await runInShell(udid: udid, command: cmd)
+        try await runInShell(udid: udid, command: cmd, extraTimeout: duration ?? 0)
     }
 
     /// Swipe between points
@@ -115,7 +97,7 @@ actor IDBClient {
             cmd += " --delta \(delta)"
         }
         cmd += " --json"
-        try await runInShell(udid: udid, command: cmd)
+        try await runInShell(udid: udid, command: cmd, extraTimeout: duration ?? 0)
     }
 
     /// Input text
@@ -128,7 +110,8 @@ actor IDBClient {
             .replacingOccurrences(of: "\n", with: "\\n")
             .replacingOccurrences(of: "\r", with: "\\r")
             .replacingOccurrences(of: "\t", with: "\\t")
-        try await runInShell(udid: udid, command: "ui text \"\(escaped)\" --json")
+        // idb types one character at a time; allow for long strings.
+        try await runInShell(udid: udid, command: "ui text \"\(escaped)\" --json", extraTimeout: Double(text.count) * 0.1)
     }
 
     /// Press a button (HOME, LOCK, etc.)
@@ -143,13 +126,13 @@ actor IDBClient {
             cmd += " --duration \(duration)"
         }
         cmd += " --json"
-        try await runInShell(udid: udid, command: cmd)
+        try await runInShell(udid: udid, command: cmd, extraTimeout: duration ?? 0)
     }
 
     /// Press a sequence of keys
     func pressKeySequence(udid: String, keys: [Int]) async throws {
         let keyStr = keys.map { String($0) }.joined(separator: " ")
-        try await runInShell(udid: udid, command: "ui key-sequence \(keyStr) --json")
+        try await runInShell(udid: udid, command: "ui key-sequence \(keyStr) --json", extraTimeout: Double(keys.count) * 0.1)
     }
 
     // MARK: - Direct commands (less latency-sensitive)
@@ -171,19 +154,8 @@ actor IDBClient {
 
     /// Shutdown the shell when done
     func shutdown() {
-        shellProcess?.terminate()
-        shellProcess = nil
-        stdinPipe = nil
+        shell?.terminate()
+        shell = nil
         udid = nil
-    }
-
-    enum IDBError: Error, LocalizedError {
-        case shellNotAvailable
-
-        var errorDescription: String? {
-            switch self {
-            case .shellNotAvailable: return "IDB shell process is not available"
-            }
-        }
     }
 }
