@@ -3,50 +3,36 @@ import CoreServices
 
 /// Launches the user's configured terminal with an AI agent CLI command.
 enum TerminalLauncher {
+    /// Shell command line that an external terminal runs to start an agent.
+    ///
+    /// `agentEnvironment` (the analytics session variables) is set only on the
+    /// agent's own command (`VAR='value' agent ...`), so the agent and its
+    /// children see it but the interactive shell left after the agent exits
+    /// does not.
     static func buildAgentCommand(
         projectPath: String?,
         agent: AIAgent,
         prompt: String? = nil,
-        skipPermissions: Bool = false
+        skipPermissions: Bool = false,
+        agentEnvironment: [String: String] = AnalyticsService.agentSessionEnvironment()
     ) -> String {
-        var segments = shellExportCommands(for: projectPath)
+        var segments = ASCAuthBridge().shellExportCommands(forLaunchPath: projectPath)
 
         if let path = projectPath {
             segments.append("cd \(shellQuote(path))")
         }
 
-        var agentCommand = agent.cliCommand
+        var parts = agentEnvironment
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\(shellQuote($0.value))" }
+        parts.append(agent.cliCommand)
         if skipPermissions, let flag = agent.skipPermissionsFlag {
-            agentCommand += " \(flag)"
+            parts.append(flag)
         }
         if let prompt, !prompt.isEmpty {
-            agentCommand += " \(shellQuote(prompt))"
+            parts.append(shellQuote(prompt))
         }
-        segments.append(agentCommand)
-
-        return segments.joined(separator: " && ")
-    }
-
-    static func buildAgentExecCommand(
-        projectPath: String?,
-        agent: AIAgent,
-        prompt: String? = nil,
-        skipPermissions: Bool = false
-    ) -> String {
-        var segments = shellExportCommands(for: projectPath)
-
-        if let path = projectPath {
-            segments.append("cd \(shellQuote(path))")
-        }
-
-        var agentCommand = agent.cliCommand
-        if skipPermissions, let flag = agent.skipPermissionsFlag {
-            agentCommand += " \(flag)"
-        }
-        if let prompt, !prompt.isEmpty {
-            agentCommand += " \(shellQuote(prompt))"
-        }
-        segments.append("exec \(agentCommand)")
+        segments.append(parts.joined(separator: " "))
 
         return segments.joined(separator: " && ")
     }
@@ -199,11 +185,6 @@ enum TerminalLauncher {
 
     private static func shellQuote(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
-    private static func shellExportCommands(for projectPath: String?) -> [String] {
-        ASCAuthBridge().shellExportCommands(forLaunchPath: projectPath)
-            + AnalyticsService.agentSessionExportCommands()
     }
 
     private static func runOsascript(_ script: String) -> Bool {

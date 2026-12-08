@@ -306,7 +306,7 @@ struct SettingsView: View {
                 .disabled(!shellIntegration.isSupported && !settings.enableASCShellIntegration)
 
                 if shellIntegration.isSupported {
-                    Text("Adds a managed Blitz block to \(shellIntegration.targetRCFileLabel) so manually opened shells can find `asc` on PATH.")
+                    Text("Adds a Blitz block to \(shellIntegration.targetRCFileLabel) so new terminal sessions use Blitz's `asc` first, ahead of any other installed copy.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {

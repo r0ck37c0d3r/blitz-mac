@@ -124,14 +124,6 @@ enum AnalyticsService {
         ]
     }
 
-    static func agentSessionExportCommands() -> [String] {
-        agentSessionEnvironment()
-            .sorted { $0.key < $1.key }
-            .map { key, value in
-                "export \(key)=\(shellQuote(value))"
-            }
-    }
-
     static func trackAppLaunch() {
         track(
             eventName: "app_launch",
@@ -318,9 +310,5 @@ enum AnalyticsService {
         } catch {
             return
         }
-    }
-
-    private static func shellQuote(_ value: String) -> String {
-        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

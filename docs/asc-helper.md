@@ -3,7 +3,9 @@
 Blitz ships `Contents/Helpers/ascd`, a build of a fork of
 [App Store Connect CLI](https://github.com/rudrankriyam/App-Store-Connect-CLI)
 by Rudrank Riyam (MIT, see `NOTICE`). The same binary serves Blitz's own App
-Store Connect calls and the `asc` command that agents use.
+Store Connect calls and the `asc` command that agents use. `scripts/bundle.sh`
+copies `NOTICE` and `LICENSE` into `Contents/Resources` and stops if either is
+missing.
 
 ## What is bundled
 
@@ -77,13 +79,14 @@ Blitz sets those variables (`AnalyticsService.agentSessionEnvironment`,
 2. the process is an AI agent session that Blitz launches: an agent in the
    built-in terminal (`src/managers/app/TerminalManager.swift`, not plain
    shell tabs), or an agent opened in an external terminal
-   (`shellExportCommands` in `src/services/TerminalLauncher.swift`, any project path).
+   (`buildAgentCommand` in `src/services/TerminalLauncher.swift`, any project path).
 
-The variables live in that session's environment, so every `ascd`-based `asc`
-run inside it reports, including runs typed by hand in an external terminal
-after the agent exits. The daemon Blitz starts for its own App Store Connect
-calls does not get these variables; Blitz records those calls itself as
-`blitz_managed`.
+Only the agent process and its children get the variables, so `asc` runs by
+the agent report. In an external terminal they are set on the agent command
+alone (`BLITZ_AGENT_SESSION='1' ... claude`), not exported, so `asc` typed in
+that shell after the agent exits does not report. The daemon Blitz starts for
+its own App Store Connect calls does not get these variables; Blitz records
+those calls itself as `blitz_managed`.
 
 ## The `asc` shim and PATH
 
@@ -99,7 +102,9 @@ Blitz, so `asc` needs no separate login.
 - **Agent sessions and built-in terminal tabs for Blitz projects.** When the
   working directory is under `~/.blitz/projects` or `~/.blitz/mcps`
   (`ASCAuthBridge.shouldInjectEnvironment`), Blitz prepends it
-  (`environmentOverrides`, `shellExportCommands`). In a plain built-in shell tab your login
+  (`environmentOverrides`, `shellExportCommands`). In an external terminal this
+  is an `export`, so it stays in that shell after the agent exits. In a plain
+  built-in shell tab your login
   startup files run afterwards and can reorder PATH again.
 - **Every new zsh or bash shell, if "Enable ASC shell integration" is on**
   (Settings, off by default: `enableASCShellIntegration` in `src/services/SettingsService.swift`). Blitz appends a block to the end of `~/.zshrc` or

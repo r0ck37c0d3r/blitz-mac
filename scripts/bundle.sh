@@ -16,6 +16,16 @@ ENTITLEMENTS="$ROOT_DIR/scripts/Entitlements.plist"
 TIMESTAMP_MODE="${CODESIGN_TIMESTAMP:-auto}"
 REQUIRE_SIGNED_RELEASE="${BLITZ_REQUIRE_SIGNED_RELEASE:-0}"
 
+# License texts copied to Contents/Resources. NOTICE carries the MIT notice of
+# the bundled ascd helper, so a bundle without it must not be produced.
+LICENSE_FILES=(NOTICE LICENSE)
+for license_file in "${LICENSE_FILES[@]}"; do
+    if [ ! -f "$ROOT_DIR/$license_file" ]; then
+        echo "ERROR: $ROOT_DIR/$license_file is missing; it must ship in the app bundle."
+        exit 1
+    fi
+done
+
 xml_escape() {
     local value="$1"
     value="${value//&/&amp;}"
@@ -325,6 +335,12 @@ if [ -d "$PKG_SCRIPTS_SRC" ]; then
     done
     echo "Embedded pkg-scripts in .app bundle"
 fi
+
+# Ship the license texts (Blitz's Apache-2.0 LICENSE, NOTICE with the ascd helper's MIT notice)
+for license_file in "${LICENSE_FILES[@]}"; do
+    cp "$ROOT_DIR/$license_file" "$BUNDLE_DIR/Contents/Resources/$license_file"
+done
+echo "Copied ${LICENSE_FILES[*]} to Contents/Resources/"
 
 # Write Info.plist with correct version
 cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST
