@@ -27,7 +27,8 @@ REQUIRE_SIGNED_RELEASE="${BLITZ_REQUIRE_SIGNED_RELEASE:-0}"
 
 # License texts copied to Contents/Resources; a bundle without them must not be produced.
 LICENSE_FILES=(NOTICE LICENSE)
-for license_file in "${LICENSE_FILES[@]}"; do
+# install.sh ships in Contents/Resources: the in-app updater runs it (see AutoUpdateService.swift).
+for license_file in "${LICENSE_FILES[@]}" install.sh; do
     if [ ! -f "$ROOT_DIR/$license_file" ]; then
         echo "ERROR: $ROOT_DIR/$license_file is missing; it must ship in the app bundle."
         exit 1
@@ -122,7 +123,8 @@ if [ -d "$SKILLS_SRC" ]; then
     echo "Embedded Claude skills in .app bundle"
 fi
 
-# Embed pkg-scripts in .app for auto-updater (mirrors Tauri pattern)
+# Embed pkg-scripts (the setup script and its fb-idb requirements file); install.sh runs
+# Contents/Resources/pkg-scripts/postinstall after installing or updating the app.
 PKG_SCRIPTS_SRC="$ROOT_DIR/scripts/pkg-scripts"
 PKG_SCRIPTS_DST="$BUNDLE_DIR/Contents/Resources/pkg-scripts"
 if [ -d "$PKG_SCRIPTS_SRC" ]; then
@@ -140,6 +142,11 @@ for license_file in "${LICENSE_FILES[@]}"; do
     cp "$ROOT_DIR/$license_file" "$BUNDLE_DIR/Contents/Resources/$license_file"
 done
 echo "Copied ${LICENSE_FILES[*]} to Contents/Resources/"
+
+# The installer, run by the in-app updater
+cp "$ROOT_DIR/install.sh" "$BUNDLE_DIR/Contents/Resources/install.sh"
+chmod 755 "$BUNDLE_DIR/Contents/Resources/install.sh"
+echo "Copied install.sh to Contents/Resources/"
 
 # Write Info.plist with correct version
 cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST

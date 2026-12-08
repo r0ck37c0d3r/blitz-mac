@@ -1,7 +1,8 @@
 #!/bin/bash
 # Checks a release bundle built by scripts/bundle.sh before it is zipped and
 # published: bundle id, version, source marker, executables, architecture and
-# signature, and the bundled App Store review agent. Used by .github/workflows/build.yml and release.yml.
+# signature, the installer and setup files the updater runs, and the bundled
+# App Store review agent. Used by .github/workflows/build.yml and release.yml.
 #
 # Usage: bash scripts/check-release-bundle.sh <path/to/Blitz.app> <arm64|x86_64> [expected-version]
 set -euo pipefail
@@ -23,16 +24,26 @@ if [ -n "$WANT_VERSION" ] && [ "$VERSION" != "$WANT_VERSION" ]; then
     fail "bundle version is $VERSION, want $WANT_VERSION"
 fi
 
-for exe in Contents/MacOS/Blitz Contents/Helpers/blitz-macos-mcp Contents/Resources/pkg-scripts/postinstall; do
+for exe in Contents/MacOS/Blitz Contents/Helpers/blitz-macos-mcp Contents/Resources/pkg-scripts/postinstall \
+    Contents/Resources/install.sh; do
     [ -x "$APP/$exe" ] || fail "$exe missing or not executable"
 done
+REQUIREMENTS="Contents/Resources/pkg-scripts/fb-idb-requirements.txt"
+grep -q -- '--hash=sha256:' "$APP/$REQUIREMENTS" 2>/dev/null || fail "$REQUIREMENTS missing or without hashes"
 for exe in Contents/MacOS/Blitz Contents/Helpers/blitz-macos-mcp; do
     archs="$(lipo -archs "$APP/$exe")"
     [ "$archs" = "$ARCH" ] || fail "$exe is built for '$archs', want $ARCH"
 done
 
-REVIEW_AGENT="Contents/Resources/Blitz_Blitz.bundle/Contents/Resources/app-store-review-agent/agents/reviewer.md"
-[ -s "$APP/$REVIEW_AGENT" ] || fail "$REVIEW_AGENT missing or empty"
+# SwiftPM writes the resource bundle with a Contents/Resources layout (Swift 6.4)
+# or flat (older toolchains); Bundle.appResources reads either.
+RESOURCE_BUNDLE="Contents/Resources/Blitz_Blitz.bundle"
+REVIEWER="app-store-review-agent/agents/reviewer.md"
+if [ -s "$APP/$RESOURCE_BUNDLE/Contents/Resources/$REVIEWER" ] || [ -s "$APP/$RESOURCE_BUNDLE/$REVIEWER" ]; then
+    :
+else
+    fail "$REVIEWER missing or empty in $RESOURCE_BUNDLE (looked in Contents/Resources/ and at the top)"
+fi
 
 codesign --verify --deep --strict "$APP" || fail "codesign verification failed"
 SIGNATURE="$(codesign -dv "$APP" 2>&1 || true)"

@@ -10,7 +10,8 @@ enum BlitzBuild {
     /// GitHub repository whose releases the auto-updater installs.
     static let updateRepository = "r0ck37c0d3r/blitz-mac"
 
-    /// Only the release bundle checks for, offers, or installs updates.
+    /// True for the release bundle id. `AutoUpdateManager.updateBlocker` adds the
+    /// other conditions for self-updates (source repository, location, writable folder).
     static var isRelease: Bool {
         Bundle.main.bundleIdentifier == releaseBundleIdentifier
     }

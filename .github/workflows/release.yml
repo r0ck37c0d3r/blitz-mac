@@ -35,7 +35,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -74,7 +74,7 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent .build/Blitz.app "dist/$ASSET"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
@@ -87,12 +87,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -146,10 +146,21 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            # A re-run of this workflow for the same tag replaces the assets.
+          # A published release is never changed: installs and SHA256SUMS.txt refer to
+          # its bytes, and a rebuild produces different ones. A draft (for example from
+          # a run that failed halfway) gets this run's assets and notes, then is published.
+          if gh release view "$TAG" --json isDraft --jq .isDraft > is-draft.txt 2> view.err; then
+            if [ "$(cat is-draft.txt)" != "true" ]; then
+              echo "::error::Release $TAG is already published. Release a new version instead of re-running this workflow."
+              exit 1
+            fi
             gh release upload "$TAG" dist/Blitz.app.zip dist/Blitz-x86_64.app.zip dist/SHA256SUMS.txt --clobber
-          else
+            gh release edit "$TAG" --title "${TAG#v}" --notes-file release-notes.md --draft=false
+          elif grep -qi 'release not found' view.err; then
             gh release create "$TAG" dist/Blitz.app.zip dist/Blitz-x86_64.app.zip dist/SHA256SUMS.txt \
               --verify-tag --title "${TAG#v}" --notes-file release-notes.md
+          else
+            cat view.err >&2
+            echo "::error::Could not look up release $TAG."
+            exit 1
           fi

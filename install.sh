@@ -10,21 +10,72 @@
 #
 # What it does: checks the Mac, downloads Blitz.app.zip (Apple silicon) or
 # Blitz-x86_64.app.zip (Intel) and SHA256SUMS.txt from the release, checks
-# the checksum, bundle id and code signature, installs the app to
-# /Applications (or ~/Applications when /Applications is not writable), then
-# runs the app's setup script, which installs Blitz's simulator tools into
-# ~/.blitz. It never uses sudo and never opens the app unless --open is given.
+# the checksum, bundle id, source repository, version (with --version) and
+# code signature, installs the app to /Applications (or ~/Applications when
+# /Applications is not writable), then runs the app's setup script, which
+# installs Blitz's simulator tools into ~/.blitz. It never uses sudo and
+# never opens the app unless --open is given.
 #
-# Environment overrides, for testing only:
+# The in-app updater runs the copy of this script inside the app
+# (Contents/Resources/install.sh) with --version v<new> --open, no terminal,
+# BLITZ_INSTALL_DIR set to the folder of the running app, and
+# BLITZ_UPDATE_CONTEXT=auto-update, which the setup script reads. Its output
+# goes to ~/Library/Logs/Blitz/update.log.
+#
+# Environment:
 #   BLITZ_INSTALL_DIR       folder to install Blitz.app into (default /Applications)
+#   BLITZ_UPDATE_CONTEXT    auto-update when run by the in-app updater
+# Overrides for testing only:
 #   BLITZ_RELEASE_BASE_URL  releases URL (default https://github.com/r0ck37c0d3r/blitz-mac/releases);
 #                           files are read from <base>/latest/download/<asset> or
 #                           <base>/download/<tag>/<asset>
 #   BLITZ_HOME              Blitz data folder (default ~/.blitz); passed to the setup script
 #   BLITZ_SETUP_SCRIPT      setup script to run instead of the installed app's own
 
+# State for cleanup(), which runs when the script exits, also on an interrupt
+# or termination. Globals, because main's locals are gone when the EXIT trap
+# runs after main returns.
+INSTALL_WORK=""      # download folder
+INSTALL_STAGING=""   # new app being copied next to the destination
+INSTALL_OLD=""       # previous app, moved aside
+INSTALL_DEST=""      # <install dir>/Blitz.app
+INSTALL_SWAPPED=0    # 1 once the new app is in place
+INSTALL_REOPEN=0     # 1 when this script quit Blitz and --open was given
+
+# Puts the previous app back unless the new one is in place, removes the
+# staging copy and downloads, and reopens Blitz after a failed update.
+cleanup() {
+    local status=$?
+    trap - EXIT INT TERM
+    if [ -n "$INSTALL_STAGING" ] && [ -e "$INSTALL_STAGING" ]; then
+        rm -rf "${INSTALL_STAGING:?}"
+    fi
+    if [ -n "$INSTALL_OLD" ] && [ -e "$INSTALL_OLD" ]; then
+        if [ "$INSTALL_SWAPPED" = 1 ]; then
+            rm -rf "${INSTALL_OLD:?}" 2>/dev/null \
+                || printf 'Warning: could not delete the previous app at %s; remove it yourself.\n' "$INSTALL_OLD" >&2
+        elif [ ! -e "$INSTALL_DEST" ] && mv "$INSTALL_OLD" "$INSTALL_DEST"; then
+            printf 'Restored the previous app at %s.\n' "$INSTALL_DEST" >&2
+        else
+            printf 'Warning: the previous app is at %s; move it back to %s yourself.\n' "$INSTALL_OLD" "$INSTALL_DEST" >&2
+        fi
+    fi
+    if [ -n "$INSTALL_WORK" ]; then rm -rf "${INSTALL_WORK:?}"; fi
+    if [ "$status" != 0 ] && [ "$INSTALL_REOPEN" = 1 ] && [ -d "$INSTALL_DEST" ]; then
+        open "$INSTALL_DEST" 2>/dev/null || true
+    fi
+    exit "$status"
+}
+
 main() {
     set -euo pipefail
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    if [ "${BLITZ_UPDATE_CONTEXT:-}" = "auto-update" ]; then
+        # Started by the app it replaces, which quits halfway through.
+        trap '' HUP PIPE
+    fi
 
     local REPO="r0ck37c0d3r/blitz-mac"
     local BUNDLE_ID="com.blitz.macos"
@@ -113,14 +164,27 @@ EOF
             && [ "$(plist_value "$1" BlitzSourceRepository)" = "$REPO" ]
     }
 
-    app_running() { pgrep -f "^$1/Contents/MacOS/" > /dev/null 2>&1; }
+    # Pids of processes running an executable inside the app at $1 (the path is
+    # matched literally: regex characters in it are escaped).
+    app_pids() {
+        local pattern
+        pattern=$(printf '%s' "$1/Contents/MacOS/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
+        pgrep -f "^$pattern" 2>/dev/null || true
+    }
+    app_running() { [ -n "$(app_pids "$1")" ]; }
 
     # Quits the Blitz running from $1, if any. Returns non-zero if it is still running.
+    # Asks each process by pid, not by bundle id: another copy (for example a
+    # build in .build) can share the bundle id.
     quit_app() {
-        local app="$1"
+        local app="$1" pid
         app_running "$app" || return 0
         step "Quitting Blitz (running from $app)"
-        osascript -e "tell application id \"$BUNDLE_ID\" to quit" > /dev/null 2>&1 || true
+        for pid in $(app_pids "$app"); do
+            osascript -l JavaScript -e "ObjC.import('AppKit');
+                var a = \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid);
+                if (!a.isNil()) a.terminate;" > /dev/null 2>&1 || true
+        done
         for _ in $(seq 1 30); do
             app_running "$app" || { info "Blitz quit."; return 0; }
             sleep 1
@@ -224,12 +288,30 @@ EOF
             install_dir="$HOME/Applications"
             mkdir -p "$install_dir"
             info "/Applications is not writable for $(id -un); installing to $install_dir instead."
-            info "The in-app updater only updates /Applications/Blitz.app; run this script again to update."
         else
             die "$install_dir is not a writable folder."
         fi
     fi
     local dest="$install_dir/Blitz.app"
+    INSTALL_DEST="$dest"
+
+    # Leftovers of an install that was killed between its two moves. Literal
+    # names in the install folder only; skipped while their install still runs.
+    local leftover leftover_pid
+    for leftover in "$install_dir"/.Blitz.app.installing.* "$install_dir"/.Blitz.app.old.*; do
+        [ -e "$leftover" ] || continue
+        leftover_pid="${leftover##*.}"
+        case "$leftover_pid" in ""|*[!0-9]*) continue ;; esac
+        if [ "$leftover_pid" = "$$" ] || kill -0 "$leftover_pid" 2>/dev/null; then continue; fi
+        case "$leftover" in
+            */.Blitz.app.old.*)
+                if [ ! -e "$dest" ] && is_fork_build "$leftover" && mv "$leftover" "$dest"; then
+                    info "Restored $dest, which an interrupted install had moved aside."
+                    continue
+                fi ;;
+        esac
+        rm -rf "${leftover:?}" && info "Removed $leftover, left by an interrupted install."
+    done
 
     local upgrade=0
     if [ -e "$dest" ]; then
@@ -267,8 +349,7 @@ EOF
     # ---------------------------------------------------------- download
     local work
     work=$(mktemp -d "${TMPDIR:-/tmp}/blitz-install.XXXXXX")
-    # shellcheck disable=SC2064  # expand $work now: it is local to main
-    trap "rm -rf '$work'" EXIT
+    INSTALL_WORK="$work"
 
     local base what
     if [ -n "$opt_version" ]; then
@@ -312,30 +393,39 @@ EOF
     [ -x "$new_app/Contents/MacOS/Blitz" ] || die "the app in $asset has no executable."
     codesign --verify --deep --strict "$new_app" 2> "$work/codesign.err" \
         || die "the code signature of the downloaded app is invalid: $(cat "$work/codesign.err")"
+    [ "$(plist_value "$new_app" BlitzSourceRepository)" = "$REPO" ] \
+        || die "the app in $asset is not a build of $REPO (BlitzSourceRepository is '$(plist_value "$new_app" BlitzSourceRepository)')."
     local new_version
     new_version=$(plist_value "$new_app" CFBundleShortVersionString)
+    if [ -n "$opt_version" ] && [ "v$new_version" != "$opt_version" ]; then
+        die "the app in release $opt_version has version $new_version."
+    fi
     info "Blitz $new_version, bundle id $BUNDLE_ID, $(signer_of "$new_app"), signature valid"
 
     # ---------------------------------------------------------- install
+    step "Installing to $dest"
+    # Copy first, so Blitz is quit only once the new app is ready next to it.
+    local staging="$install_dir/.Blitz.app.installing.$$"
+    local old="$install_dir/.Blitz.app.old.$$"
+    INSTALL_STAGING="$staging"
+    ditto "$new_app" "$staging" || die "could not copy Blitz.app into $install_dir. Nothing was changed."
+
     if app_running "$dest"; then
+        [ "$opt_open" = 1 ] && INSTALL_REOPEN=1
         quit_app "$dest" || die "Blitz is still running from $dest and did not quit. Quit it and run this again. Nothing was changed."
     fi
 
-    step "Installing to $dest"
-    local staging="$install_dir/.Blitz.app.installing.$$"
-    local old="$install_dir/.Blitz.app.old.$$"
-    rm -rf "${staging:?}"
-    ditto "$new_app" "$staging" || { rm -rf "${staging:?}"; die "could not copy Blitz.app into $install_dir."; }
+    # On failure or interrupt from here on, cleanup() puts the previous app back.
     if [ -e "$dest" ]; then
-        mv "$dest" "$old" || { rm -rf "${staging:?}"; die "could not move the existing $dest aside. Nothing was changed."; }
+        INSTALL_OLD="$old"
+        mv "$dest" "$old" || { INSTALL_OLD=""; die "could not move the existing $dest aside. Nothing was changed."; }
     fi
-    if ! mv "$staging" "$dest"; then
-        [ -e "$old" ] && mv "$old" "$dest"
-        rm -rf "${staging:?}"
-        die "could not move Blitz.app into place; the previous app was restored."
-    fi
-    if [ -e "$old" ]; then
+    mv "$staging" "$dest" || die "could not move Blitz.app into place; the previous app is put back."
+    INSTALL_STAGING=""
+    INSTALL_SWAPPED=1
+    if [ -n "$INSTALL_OLD" ]; then
         rm -rf "${old:?}" 2>/dev/null || warn "could not delete the previous app at $old; remove it yourself."
+        INSTALL_OLD=""
     fi
 
     # curl does not set com.apple.quarantine, so Gatekeeper does not check
@@ -373,7 +463,7 @@ EOF
         2) info "Setup skipped. Run it later with: $setup_cmd" ;;
         0)
             warn "Blitz is installed, but the setup script did not finish. Simulator taps and swipes need it."
-            info "Details: /tmp/blitz_install.log. Run it again with: $setup_cmd" ;;
+            info "Details: ${BLITZ_HOME:-$HOME/Library/Logs/Blitz}/install.log. Run it again with: $setup_cmd" ;;
     esac
     echo
     if [ "$dest" = "/Applications/Blitz.app" ]; then
@@ -386,6 +476,7 @@ EOF
     info "              which Blitz needs to show the simulator; updates may ask again."
     info "Uninstall:    curl -fsSL $INSTALL_URL | bash -s -- --uninstall"
     if [ "$opt_open" = 1 ]; then
+        INSTALL_REOPEN=0
         open "$dest"
     fi
     if [ "$setup_ok" = 0 ]; then

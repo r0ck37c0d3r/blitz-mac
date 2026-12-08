@@ -24,11 +24,12 @@ This is an independently maintained fork of [blitzdotdev/blitz-mac](https://gith
 curl -fsSL https://raw.githubusercontent.com/r0ck37c0d3r/blitz-mac/master/install.sh | bash
 ```
 
-The script downloads the latest release for your Mac, checks its checksum and signature, installs `Blitz.app` to `/Applications` and runs the setup script below. [Read it first](install.sh); `--help` lists its options (pass them with `bash -s -- --help`).
+The script downloads the latest release for your Mac, checks its checksum, signature and source, installs `Blitz.app` to `/Applications` (or `~/Applications` when `/Applications` is not writable) and runs the setup script below. [Read it first](install.sh); `--help` lists its options (pass them with `bash -s -- --help`).
 
 - It works once this fork has published a release on its [releases page](https://github.com/r0ck37c0d3r/blitz-mac/releases). Until then it stops with a message, and you can build from source.
 - The release binaries are built and ad-hoc signed by the public [Release workflow](.github/workflows/release.yml) from the tagged source. They are not notarized and need no Apple Developer account.
-- An existing `Blitz.app` that is not a build of this fork (for example the original Blitz) is left alone unless you pass `--replace`. An installed copy updates itself from this fork's releases.
+- An existing `Blitz.app` that is not a build of this fork (for example the original Blitz) is left alone unless you pass `--replace`.
+- An installed copy updates itself from this fork's releases, in the folder it runs from, through the copy of this script inside the app. The update log is `~/Library/Logs/Blitz/update.log`. Builds in `.build` do not update themselves.
 - To remove Blitz, run the same line with `bash -s -- --uninstall` in place of `bash`. Your data in `~/.blitz` stays unless you add `--purge`.
 
 ### Requirements
@@ -77,7 +78,7 @@ It installs into `~/.blitz`:
 | Python 3.12 and fb-idb 1.1.7 | `~/.blitz/python` |
 | idb companion (v1.8.0 on Apple silicon, v1.1.8 on Intel) | `~/.blitz/idb-companion` |
 
-Pieces already at the pinned version are skipped, so it is safe to run again, for example after the idb companion pin changes. It also removes `~/.blitz/node-runtime`, which older versions installed. It prints its progress and writes a log to `/tmp/blitz_install.log`, and exits non-zero if Python + fb-idb or the idb companion could not be installed. Without `--no-launch` it quits a running Blitz and opens `/Applications/Blitz.app` at the end, which is what the installer package and the in-app updater rely on.
+Pieces already at the pinned version are skipped, so it is safe to run again, for example after the idb companion pin changes. It also removes `~/.blitz/node-runtime`, which older versions installed. Downloads are pinned: Python by SHA-256, fb-idb and its dependencies by hash in `scripts/pkg-scripts/fb-idb-requirements.txt`. It prints its progress and writes a log to `~/Library/Logs/Blitz/install.log`, and exits non-zero if Python + fb-idb or the idb companion could not be installed. Without `--no-launch` it quits a running Blitz and opens `/Applications/Blitz.app` at the end, which is what the installer package relies on.
 
 Alternatively, build an unsigned installer package and install it, which runs the same setup plus Xcode checks (this is what `npm run install:local` does):
 
@@ -116,7 +117,14 @@ https://github.com/user-attachments/assets/07364d9f-f6a7-4375-acc8-b7ab46dcc60e
 
 ## MCP setup
 
-Blitz configures agents for you. For each project it opens, creates or imports, it writes `.mcp.json` (Claude Code), `.codex/config.toml` (Codex) and `opencode.json` (OpenCode) with one server, `blitz-macos`. It is served by `~/.blitz/blitz-macos-mcp`, which Blitz copies there at launch, and talks to the running app over a Unix socket. Projects set up by an older Blitz get their `blitz-iphone` entries removed the next time they are opened.
+Blitz configures agents for you. For each project it opens, creates or imports, it writes:
+
+- `.mcp.json` (Claude Code), `.codex/config.toml` (Codex) and `opencode.json` (OpenCode), each with one server, `blitz-macos`, and `.claude/settings.local.json` (tool permissions). Existing files are merged: Blitz changes only its own entries, leaves a file it cannot parse (for example JSON with comments) alone, and first saves a copy beside the file as `<name>.blitz-backup-<date>-<time>` (the newest 3 are kept).
+- `.claude/rules/blitz.md`: how to use the Blitz tools and the App Store Connect field reference. Claude Code reads it directly, OpenCode through `instructions` in `opencode.json`, Codex through `project_doc_fallback_filenames` (when the project has no `AGENTS.md`). `.codex/rules/blitz.rules` when ASC CLI calls are allowed.
+- The App Store review agent in `.claude/app-store-review-agent/` (linked as `.claude/agents/reviewer.md`), and agent skills in `.claude/skills/` and `.agents/skills/`: the four Blitz skills and the [asc skills](https://github.com/rorkai/app-store-connect-cli-skills). The release app also installs the Blitz skills into `~/.claude/skills/`. Blitz owns the skill folders whose names it installs and replaces them when its version changes (a `.blitz-skill.json` marker holds the version); other skills are never touched.
+- In a git repository, the files above (except ones you track) and `*.blitz-backup-*` are added to `.git/info/exclude`.
+
+Blitz no longer creates `CLAUDE.md`; a `CLAUDE.md` an older Blitz created and you never edited is removed (with a backup). The server is `~/.blitz/blitz-macos-mcp`, which Blitz copies there at launch; it talks to the running app over a Unix socket. Projects set up by an older Blitz get their `blitz-iphone` entries removed the next time they are opened.
 
 The `device_*` tools act on the booted iOS simulator: describe the screen (accessibility tree), tap, swipe, type text, press hardware buttons and keys, launch, terminate and list apps, run a batch of actions, and take a screenshot. Reading and driving the screen needs the [setup script](#setup-script).
 

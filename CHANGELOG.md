@@ -11,6 +11,15 @@
 - No telemetry. App Wall is removed
 - Credential files are readable only by you, and agent launches leave no Blitz variables in your shell
 - One-line install script, and a separate dev build that can sit next to the release build
+- Blitz edits only its own entries in your agent config files (`.mcp.json`, `opencode.json`, `.codex/config.toml`, Claude settings), leaves a file it cannot parse untouched, and saves a copy beside the file before changing it (`<name>.blitz-backup-<time>`, newest 3 kept)
+- Blitz no longer creates `CLAUDE.md`, so a project's `AGENTS.md` stays visible to Claude Code. Its agent guide is `.claude/rules/blitz.md`; an unedited `CLAUDE.md` from an older Blitz is removed
+- Blitz replaces only the skill folders it installs, and only when their version changes. In git repositories its files are added to `.git/info/exclude`
+- Shell integration writes through a symlinked `~/.zshrc`, backs it up first, and never empties a file it cannot read
+- Updates install where Blitz runs, with the same checks as the installer, and the previous version is restored if an update fails
+- Setup downloads are verified by checksum. Logs are in `~/Library/Logs/Blitz/`
+- Fixed a crash when an agent disconnected while a tool was running. Simulator tools time out instead of hanging
+- `device_type_text` types newlines, tabs and quotes correctly. Tapping by label no longer taps off screen
+- Rate-limited App Store Connect requests are retried
 
 ## 1.0.35
 - Blitz now detects all of your apps in App Store Connect and imports them into the dashboard, no more manual bundleID setup for existing projects. 

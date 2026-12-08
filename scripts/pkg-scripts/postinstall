@@ -6,10 +6,10 @@
 #
 # Callers:
 #   - the installer package, as root (arguments: package path, target, volume);
-#   - the in-app updater, as the user, from
-#     /Applications/Blitz.app/Contents/Resources/pkg-scripts/postinstall with
-#     BLITZ_UPDATE_CONTEXT=auto-update and its output appended to the log;
-#   - install.sh and people building from source, as the user, from a terminal.
+#   - install.sh, as the user, with --no-launch: from a terminal, or for the
+#     in-app updater (which runs the install.sh inside the app) with
+#     BLITZ_UPDATE_CONTEXT=auto-update and no terminal;
+#   - people building from source, as the user, from a terminal.
 #
 # Usage: postinstall [--no-launch] [--help]
 #   --no-launch  Do not quit and reopen Blitz at the end.
@@ -19,15 +19,20 @@
 # 1 when one is not or ~/.blitz cannot be created.
 # In the updater (BLITZ_UPDATE_CONTEXT=auto-update) the script only refreshes
 # the idb companion and always exits 0: the updater runs it after the new app
-# is in place and reports any non-zero exit as a failed update (and does not
-# relaunch). Failures go to the log.
+# is in place and reports any non-zero exit as a failed update. Failures go
+# to the log.
 #
 # Testing only: BLITZ_HOME sets the Blitz data folder (default ~/.blitz).
 # The app itself always uses ~/.blitz. With BLITZ_HOME set, the script does
-# not run `idb kill`, which would stop the real install's companions.
+# not run `idb kill`, which would stop the real install's companions, and
+# logs to $BLITZ_HOME/install.log.
 #
-# The log is /tmp/blitz_install.log. Output also goes to the terminal, except
-# under the installer package (root) and the updater (which logs stdout).
+# The log is ~/Library/Logs/Blitz/install.log (the console user's, under the
+# installer package). Output also goes to the terminal, except under the
+# installer package (root) and the updater.
+#
+# Downloads are pinned: Python by SHA-256 below, fb-idb and its dependencies
+# by fb-idb-requirements.txt next to this script (or in the installed app).
 
 set -u  # Error on undefined variables (not -e: each step handles its own errors)
 
@@ -55,12 +60,8 @@ if [ "$IS_ROOT" = true ] || [ "$UPDATE_CONTEXT" = "auto-update" ]; then
     ECHO=false
 fi
 
-LOG="/tmp/blitz_install.log"
-if ! { : >> "$LOG"; } 2>/dev/null; then
-    LOG="${TMPDIR:-/tmp}/blitz_install.log"
-    : >> "$LOG" 2>/dev/null || LOG="/dev/null"
-fi
-chmod 666 "$LOG" 2>/dev/null || true
+# Set once the target user is known (below).
+LOG="/dev/null"
 
 # log: log file only. say: log file and terminal. warn: log file and stderr.
 log() { echo "$*" >> "$LOG"; }
@@ -73,8 +74,6 @@ warn() {
     if [ "$ECHO" = true ]; then echo "WARNING: $*" >&2; fi
 }
 
-log ""
-log "=== Blitz Postinstall $(date) ==="
 T_POSTINSTALL_START=$(date +%s)
 
 # ----------------------------------------------------------------------------
@@ -91,7 +90,7 @@ if [ "$IS_ROOT" = true ]; then
         TARGET_UID=$(id -u "$TARGET_USER" 2>/dev/null)
     fi
     if [ -z "$TARGET_USER" ] || [ -z "$TARGET_UID" ] || [ -z "$TARGET_HOME" ]; then
-        log "FATAL: Could not detect console user"
+        echo "FATAL: Could not detect console user" >&2
         exit 1
     fi
 else
@@ -99,7 +98,7 @@ else
     TARGET_UID=$(id -u)
     TARGET_HOME="${HOME:-}"
     if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
-        echo "FATAL: HOME is not set to an existing folder" | tee -a "$LOG" >&2
+        echo "FATAL: HOME is not set to an existing folder" >&2
         if [ "$UPDATE_CONTEXT" = "auto-update" ]; then exit 0; fi
         exit 1
     fi
@@ -118,6 +117,29 @@ run_as_user() {
 own() {
     if [ "$IS_ROOT" = true ]; then chown -R "$TARGET_USER" "$@" 2>/dev/null || true; fi
 }
+
+# Opens the log in the target user's ~/Library/Logs/Blitz (or $BLITZ_HOME
+# when testing). The folder belongs to that user and the installer package
+# runs as root, so no part of the path may be a symbolic link; the log is
+# created owner-only. Falls back to no log.
+open_log() {
+    local dir
+    if [ -n "${BLITZ_HOME:-}" ]; then
+        dir="$BLITZ_HOME"
+    else
+        dir="$TARGET_HOME/Library/Logs/Blitz"
+        if [ -L "$TARGET_HOME/Library" ] || [ -L "$TARGET_HOME/Library/Logs" ]; then return 1; fi
+    fi
+    [ -L "$dir" ] && return 1
+    (umask 077; mkdir -p "$dir") 2>/dev/null || return 1
+    [ -L "$dir" ] || [ -L "$dir/install.log" ] && return 1
+    (umask 077; : >> "$dir/install.log") 2>/dev/null || return 1
+    if [ "$IS_ROOT" = true ]; then chown "$TARGET_USER" "$dir" "$dir/install.log" 2>/dev/null || true; fi
+    LOG="$dir/install.log"
+}
+open_log || LOG="/dev/null"
+log ""
+log "=== Blitz Postinstall $(date) ==="
 
 BLITZ_ROOT="${BLITZ_HOME:-$TARGET_HOME/.blitz}"
 if [ -n "$UPDATE_CONTEXT" ]; then CONTEXT="$UPDATE_CONTEXT"
@@ -353,6 +375,99 @@ IDB_CLI_PATH="$BLITZ_PYTHON_DIR/bin/idb"
 # fb-idb client version verified against the companion builds above.
 FB_IDB_VERSION="1.1.7"
 
+# python-build-standalone CPython, pinned by SHA-256 (cross-checked against
+# the release's SHA256SUMS).
+PYTHON_RELEASE="20241206"
+PYTHON_VERSION="3.12.8"
+case "$(uname -m)" in
+    arm64)
+        PYTHON_TRIPLE="aarch64-apple-darwin"
+        PYTHON_SHA256="e3c4aa607717b23903ca2650d5c3ee24f89b97543e2db2b0f463bddc7a9e92f3" ;;
+    *)
+        PYTHON_TRIPLE="x86_64-apple-darwin"
+        PYTHON_SHA256="3ba35c706577d755e8e52a4c161a042464577c0e695e2a605362fa469e26de10" ;;
+esac
+PYTHON_URL="https://github.com/astral-sh/python-build-standalone/releases/download/$PYTHON_RELEASE/cpython-$PYTHON_VERSION+$PYTHON_RELEASE-$PYTHON_TRIPLE-install_only.tar.gz"
+
+# A Python folder counts as installed only if its pip runs: an interrupted
+# extract by an older version can leave a python3 that does not.
+python_works() {
+    [ -x "$1/bin/python3" ] && "$1/bin/python3" -m pip --version > /dev/null 2>&1
+}
+
+# Installs Python into $BLITZ_PYTHON_DIR unless a working one is there. The
+# download is checked, extracted next to the destination and moved into place.
+install_python() {
+    if python_works "$BLITZ_PYTHON_DIR"; then
+        log "OK: Python 3 already installed at $BLITZ_PYTHON_DIR"
+        return 0
+    fi
+    local stage="$BLITZ_ROOT/.python-staging"
+    local tgz="$BLITZ_ROOT/.python-download.tar.gz"
+    rm -rf "${stage:?}" "${tgz:?}"
+    mkdir -p "$stage" || { warn "Could not create $stage"; return 1; }
+    if ! curl -fsSL "$PYTHON_URL" -o "$tgz" 2>> "$LOG"; then
+        warn "Failed to download Python 3 from $PYTHON_URL"
+        rm -rf "${stage:?}" "${tgz:?}"
+        return 1
+    fi
+    local actual
+    actual=$(shasum -a 256 "$tgz" | awk '{print $1}')
+    if [ "$actual" != "$PYTHON_SHA256" ]; then
+        warn "Python 3 checksum mismatch (got $actual, want $PYTHON_SHA256)"
+        rm -rf "${stage:?}" "${tgz:?}"
+        return 1
+    fi
+    if ! tar -xzf "$tgz" -C "$stage" --strip-components=1 2>> "$LOG" || ! python_works "$stage"; then
+        warn "Failed to unpack Python 3 from $PYTHON_URL"
+        rm -rf "${stage:?}" "${tgz:?}"
+        return 1
+    fi
+    rm -f "${tgz:?}"
+    own "$stage"
+    if [ -e "$BLITZ_PYTHON_DIR" ] || [ -L "$BLITZ_PYTHON_DIR" ]; then
+        log "Removing the unusable Python at $BLITZ_PYTHON_DIR"
+        rm -rf "${BLITZ_PYTHON_DIR:?}"
+    fi
+    if ! mv "$stage" "$BLITZ_PYTHON_DIR"; then
+        warn "Could not move Python 3 into $BLITZ_PYTHON_DIR"
+        rm -rf "${stage:?}"
+        return 1
+    fi
+    say "Python 3 installed to $BLITZ_PYTHON_DIR ($("$BLITZ_PYTHON_DIR/bin/python3" --version 2>/dev/null))"
+}
+
+# The hashed requirements file ships next to this script; the installer
+# package runs a copy of the script alone, so fall back to the installed app.
+fb_idb_requirements() {
+    local f
+    for f in "$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)/fb-idb-requirements.txt" \
+             "$APP_DIR/Contents/Resources/pkg-scripts/fb-idb-requirements.txt"; do
+        if [ -f "$f" ]; then echo "$f"; return 0; fi
+    done
+    return 1
+}
+
+# Installs fb-idb and its dependencies, every file checked against its hash.
+install_fb_idb() {
+    local reqs
+    if ! reqs=$(fb_idb_requirements); then
+        warn "fb-idb-requirements.txt not found next to $0 or in $APP_DIR; cannot install fb-idb"
+        return 1
+    fi
+    if ! grep -q "^fb-idb==$FB_IDB_VERSION " "$reqs"; then
+        warn "$reqs does not pin fb-idb $FB_IDB_VERSION"
+        return 1
+    fi
+    if run_as_user "$BLITZ_PYTHON_DIR/bin/python3" -m pip install --disable-pip-version-check \
+        --require-hashes --only-binary=:all: -r "$reqs" > /dev/null 2>> "$LOG"; then
+        log "fb-idb $FB_IDB_VERSION installed via pip from $reqs"
+    else
+        warn "pip install of fb-idb $FB_IDB_VERSION (hashed requirements) failed"
+        return 1
+    fi
+}
+
 installed_fb_idb() {
     if [ -x "$BLITZ_PYTHON_DIR/bin/python3" ]; then
         "$BLITZ_PYTHON_DIR/bin/python3" -c 'import importlib.metadata as m; print(m.version("fb-idb"))' 2>/dev/null || true
@@ -371,37 +486,9 @@ else
     else
         show_progress "Installing Python 3 + fb-idb $FB_IDB_VERSION (found: ${INSTALLED_FB_IDB:-none})..."
 
-        # [1] Pre-built Python 3
-        if [ ! -x "$BLITZ_PYTHON_DIR/bin/python3" ]; then
-            if [ "$(uname -m)" = "arm64" ]; then
-                PYTHON_URL="https://github.com/indygreg/python-build-standalone/releases/download/20241206/cpython-3.12.8+20241206-aarch64-apple-darwin-install_only.tar.gz"
-            else
-                PYTHON_URL="https://github.com/indygreg/python-build-standalone/releases/download/20241206/cpython-3.12.8+20241206-x86_64-apple-darwin-install_only.tar.gz"
-            fi
-            PYTHON_TMP=$(mktemp -d "${TMPDIR:-/tmp}/blitz-python.XXXXXX")
-            if curl -fsSL "$PYTHON_URL" -o "$PYTHON_TMP/python.tar.gz" 2>> "$LOG" \
-                && mkdir -p "$BLITZ_PYTHON_DIR" \
-                && tar -xzf "$PYTHON_TMP/python.tar.gz" -C "$BLITZ_PYTHON_DIR" --strip-components=1 2>> "$LOG"; then
-                own "$BLITZ_PYTHON_DIR"
-                say "Python 3 installed to $BLITZ_PYTHON_DIR ($("$BLITZ_PYTHON_DIR/bin/python3" --version 2>/dev/null))"
-            else
-                warn "Failed to download or unpack Python 3 from $PYTHON_URL"
-            fi
-            rm -rf "${PYTHON_TMP:?}"
-        else
-            log "OK: Python 3 already installed at $BLITZ_PYTHON_DIR/bin/python3"
-        fi
-
-        # [2] The pinned fb-idb client
-        if [ -x "$BLITZ_PYTHON_DIR/bin/pip3" ]; then
-            if run_as_user "$BLITZ_PYTHON_DIR/bin/pip3" install --disable-pip-version-check \
-                "fb-idb==$FB_IDB_VERSION" > /dev/null 2>> "$LOG"; then
-                log "fb-idb $FB_IDB_VERSION installed via pip"
-            else
-                warn "pip install fb-idb==$FB_IDB_VERSION failed"
-            fi
-        else
-            warn "pip3 not found in $BLITZ_PYTHON_DIR, cannot install fb-idb"
+        # [1] Pre-built Python 3, then [2] the pinned fb-idb client
+        if install_python; then
+            install_fb_idb || true
         fi
 
         if [ -x "$IDB_CLI_PATH" ] && [ "$(installed_fb_idb)" = "$FB_IDB_VERSION" ]; then

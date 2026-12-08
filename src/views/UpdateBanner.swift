@@ -164,7 +164,7 @@ struct UpdateSettingsRow: View {
 
     var body: some View {
         if !autoUpdate.isSupported {
-            Text("Updates are off in development builds.")
+            Text(autoUpdate.unsupportedReason ?? "Updates are off in development builds.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         } else {
