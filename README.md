@@ -47,13 +47,13 @@ git clone https://github.com/r0ck37c0d3r/blitz-mac.git
 cd blitz-mac
 
 # Dev build: .build/Blitz Dev.app (bundle id com.blitz.macos.dev, never auto-updates)
-bash scripts/bundle.sh debug
-open ".build/Blitz Dev.app"
+./run.sh
 
 # Release build: .build/Blitz.app (bundle id com.blitz.macos)
-bash scripts/bundle.sh release
-open .build/Blitz.app
+./run.sh release
 ```
+
+`run.sh` builds the bundle, quits the copy of it that is already running, and opens the new one. `./run.sh stop` quits both. It never touches `/Applications/Blitz.app`.
 
 To keep the release build, quit Blitz and copy it to `/Applications`, replacing any older copy:
 
