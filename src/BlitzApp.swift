@@ -130,30 +130,19 @@ final class MCPBootstrap {
         Thread.sleep(forTimeInterval: 0.1)
     }
 
-    /// Copies bundled Claude skills to ~/.claude/skills/ so they're globally available.
-    /// Overwrites on every launch to keep skills in sync with the app version.
+    /// Installs the bundled Claude skills into ~/.claude/skills/ with `SkillInstaller`:
+    /// a folder with a Blitz skill's name is Blitz-owned and is rewritten when the bundled
+    /// skill changes (its marker holds the content hash); other skills are never touched.
     private func installClaudeSkills() {
-        let fm = FileManager.default
         let destRoot = BlitzPaths.claudeSkills
-
-        // Look for embedded skills in the app bundle
-        guard let bundleSkills = Bundle.main.resourceURL?
-        .appendingPathComponent("claude-skills") else { return }
-        guard fm.fileExists(atPath: bundleSkills.path) else { return }
-
-        do {
-            try fm.createDirectory(at: destRoot, withIntermediateDirectories: true)
-            let skills = try fm.contentsOfDirectory(atPath: bundleSkills.path)
-            for skill in skills {
-                let src = bundleSkills.appendingPathComponent(skill)
-                let dst = destRoot.appendingPathComponent(skill)
-                // Remove old version and copy fresh
-                try? fm.removeItem(at: dst)
-                try fm.copyItem(at: src, to: dst)
-            }
-        } catch {
-            print("[MCP] Failed to install Claude skills: \(error)")
-        }
+        guard let bundleSkills = Bundle.main.resourceURL?.appendingPathComponent("claude-skills"),
+              FileManager.default.fileExists(atPath: bundleSkills.path) else { return }
+        SkillInstaller.installAll(
+            from: bundleSkills,
+            into: [destRoot],
+            base: destRoot,  // ~/.claude or ~/.claude/skills may be links (dotfiles); the skill folders may not
+            sourceLabel: "blitz"
+        )
     }
 
     private func installMCPHelper() {

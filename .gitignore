@@ -24,9 +24,8 @@ xcuserdata/
 # SPM
 .swiftpm/
 Packages/
-!packages/
 
-# Node (for NodeSidecar)
+# Node (package.json release scripts)
 node_modules/
 npm-debug.log
 yarn-error.log

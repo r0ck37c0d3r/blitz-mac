@@ -115,7 +115,8 @@ enum ReviewerAgentInstaller {
             let target = installDir.appendingPathComponent(path)
             if isRegularFile(target, fm), (try? Data(contentsOf: target)) == data { continue }
             try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if lexists(target, fm) { try? fm.removeItem(at: target) }
+            // An atomic write replaces a regular file; anything else (a folder) must go first.
+            if lexists(target, fm), !isRegularFile(target, fm) { try? fm.removeItem(at: target) }
             do {
                 try data.write(to: target, options: .atomic)
             } catch {

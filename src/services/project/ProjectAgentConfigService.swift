@@ -47,9 +47,8 @@ struct ProjectAgentConfigService {
             "enabledMcpjsonServers": ["blitz-macos"],
             "permissions": ["allow": allowList]
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: settings, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: settingsFile)
-        }
+        // ~/.blitz/mcps is Blitz's own folder: no backups there.
+        Self.writeJSON(settings, to: settingsFile, backUp: false)
 
         let claudeMd = mcpsDir.appendingPathComponent("CLAUDE.md")
         let claudeMdContent = """
@@ -70,19 +69,21 @@ struct ProjectAgentConfigService {
           Parameters: `issuerId` (string), `privateKeyPath` (string, absolute path to .p8 file),
           `keyId` (optional string).
         """
-        try? claudeMdContent.write(to: claudeMd, atomically: true, encoding: .utf8)
+        Self.writeOwnedFile(Data(claudeMdContent.utf8), to: claudeMd)
 
         let skillDirectories = ProjectSkillRoot.allCases.map {
             mcpsDir.appendingPathComponent($0.rawValue).appendingPathComponent("skills")
         }
 
         DispatchQueue.global(qos: .utility).async {
-            for skillsDir in skillDirectories {
-                try? fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
-            }
-
             if let bundledSkillsDir = Self.bundledProjectSkillsDirectory() {
-                Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, using: fm)
+                SkillInstaller.installAll(
+                    from: bundledSkillsDir,
+                    into: skillDirectories,
+                    base: mcpsDir,
+                    sourceLabel: "blitz",
+                    fileManager: fm
+                )
             }
         }
     }
@@ -120,6 +121,9 @@ struct ProjectAgentConfigService {
     }
 
     /// Writes `.mcp.json`, `.codex/config.toml`, and `opencode.json` into `directory`.
+    /// Existing files are merged: only Blitz's own entries change, the rest is kept.
+    /// A JSON file that exists but does not parse to an object is left unchanged.
+    /// An existing file is backed up beside itself (`UserFileBackup`) before it changes.
     func ensureMCPConfig(
         in directory: URL,
         whitelistBlitzMCP: Bool = true,
@@ -130,12 +134,8 @@ struct ProjectAgentConfigService {
         let helperPath = BlitzPaths.mcpHelper.path
         let blitzMacosEntry: [String: Any] = ["command": helperPath]
 
-        if ProjectPathGuard.isSafeToWrite(mcpFile, under: directory) {
-            var root: [String: Any] = [:]
-            if let data = try? Data(contentsOf: mcpFile),
-               let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                root = existing
-            }
+        if ProjectPathGuard.isSafeToWrite(mcpFile, under: directory),
+           var root = Self.jsonObjectToMerge(at: mcpFile) {
             var servers = root["mcpServers"] as? [String: Any] ?? [:]
             servers["blitz-macos"] = blitzMacosEntry
             for name in Self.retiredServerNames { servers.removeValue(forKey: name) }
@@ -149,28 +149,20 @@ struct ProjectAgentConfigService {
         let codexMacEnabledToolsToml = codexMacEnabledTools
             .map { "\"\(Self.escapeTOMLString($0))\"" }
             .joined(separator: ", ")
-        let codexProjectDocFallbackLine = includeProjectDocFallback
-            ? "project_doc_fallback_filenames = [\".claude/rules/blitz.md\"]"
-            : ""
-        let codexProjectDocMaxBytesLine = includeProjectDocFallback ? "project_doc_max_bytes = 65536" : ""
-        // Blitz owns this file and rewrites it whole, which also drops the
-        // retired blitz-iphone server tables.
-        let toml = """
-        \(codexProjectDocFallbackLine)
-        \(codexProjectDocMaxBytesLine)
-
-        [mcp_servers.blitz_macos]
-        command = "\(Self.escapeTOMLString(helperPath))"
-        cwd = "\(Self.escapeTOMLString(directory.path))"
-        enabled_tools = [\(codexMacEnabledToolsToml)]
-        """
+        let rootKeys: [(key: String, value: String)] = includeProjectDocFallback
+            ? [
+                ("project_doc_fallback_filenames", "[\"\(Self.rulesRelativePath)\"]"),
+                ("project_doc_max_bytes", "65536"),
+            ]
+            : []
+        let serverTable = [
+            "[mcp_servers.blitz_macos]",
+            "command = \"\(Self.escapeTOMLString(helperPath))\"",
+            "cwd = \"\(Self.escapeTOMLString(directory.path))\"",
+            "enabled_tools = [\(codexMacEnabledToolsToml)]",
+        ]
         if ProjectPathGuard.isSafeToWrite(codexConfig, under: directory) {
-            do {
-                try FileManager.default.createDirectory(at: codexDir, withIntermediateDirectories: true)
-                try toml.write(to: codexConfig, atomically: true, encoding: .utf8)
-            } catch {
-                print("[ProjectAgentConfigService] Failed to write .codex/config.toml: \(error)")
-            }
+            Self.updateCodexConfig(at: codexConfig, rootKeys: rootKeys, serverTable: serverTable)
         }
 
         let codexRulesDir = codexDir.appendingPathComponent("rules")
@@ -184,25 +176,28 @@ struct ProjectAgentConfigService {
             prefix_rule(pattern=["asc"], decision="allow")
             prefix_rule(pattern=["\(Self.escapeStarlarkString(ascPath))"], decision="allow")
             """
-            do {
-                try FileManager.default.createDirectory(at: codexRulesDir, withIntermediateDirectories: true)
-                try rules.write(to: codexBlitzRulesFile, atomically: true, encoding: .utf8)
-            } catch {
-                print("[ProjectAgentConfigService] Failed to write .codex/rules/blitz.rules: \(error)")
-            }
+            Self.writeOwnedFile(Data(rules.utf8), to: codexBlitzRulesFile)
         } else if FileManager.default.fileExists(atPath: codexBlitzRulesFile.path) {
             try? FileManager.default.removeItem(at: codexBlitzRulesFile)
         }
 
         let opencodeConfig = directory.appendingPathComponent("opencode.json")
-        guard ProjectPathGuard.isSafeToWrite(opencodeConfig, under: directory) else { return }
-        var opencodeRoot: [String: Any] = [:]
-        if let data = try? Data(contentsOf: opencodeConfig),
-           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            opencodeRoot = existing
-        }
+        // opencode accepts comments (JSONC); such a file does not parse and is left unchanged.
+        guard ProjectPathGuard.isSafeToWrite(opencodeConfig, under: directory),
+              var opencodeRoot = Self.jsonObjectToMerge(at: opencodeConfig) else { return }
         if opencodeRoot["$schema"] == nil {
             opencodeRoot["$schema"] = "https://opencode.ai/config.json"
+        }
+        // opencode reads the Blitz rules file through `instructions` (Claude Code reads
+        // `.claude/rules/` itself; Codex through `project_doc_fallback_filenames`).
+        if includeProjectDocFallback {
+            if opencodeRoot["instructions"] == nil {
+                opencodeRoot["instructions"] = [Self.rulesRelativePath]
+            } else if var instructions = opencodeRoot["instructions"] as? [String],
+                      !instructions.contains(Self.rulesRelativePath) {
+                instructions.append(Self.rulesRelativePath)
+                opencodeRoot["instructions"] = instructions
+            }
         }
 
         var opencodeMcp = opencodeRoot["mcp"] as? [String: Any] ?? [:]
@@ -283,14 +278,13 @@ struct ProjectAgentConfigService {
         let settingsFile = claudeDir.appendingPathComponent("settings.local.json")
         if ProjectPathGuard.isSafeToWrite(settingsFile, under: projectDir) {
             try? fm.createDirectory(at: claudeDir, withIntermediateDirectories: true)
-            var settings: [String: Any]
-            if let data = try? Data(contentsOf: settingsFile),
-               let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                settings = Self.mergedClaudeSettings(
+            var settings: [String: Any]?
+            if ProjectPathGuard.lexists(settingsFile, fm) {
+                settings = Self.jsonObjectToMerge(at: settingsFile).map { existing in Self.mergedClaudeSettings(
                     existing,
                     whitelistBlitzMCP: whitelistBlitzMCP,
                     allowASCCLICalls: allowASCCLICalls
-                )
+                ) }
             } else {
                 var defaultAllow: [String] = [
                     "Bash(curl:*)",
@@ -313,21 +307,17 @@ struct ProjectAgentConfigService {
                     "enabledMcpjsonServers": ["blitz-macos"],
                 ]
             }
-            Self.writeJSON(settings, to: settingsFile)
+            if let settings { Self.writeJSON(settings, to: settingsFile) }
         }
 
-        let claudeMdFile = projectDir.appendingPathComponent("CLAUDE.md")
-        if !ProjectPathGuard.lexists(claudeMdFile, fm),
-           ProjectPathGuard.isSafeToWrite(claudeMdFile, under: projectDir) {
-            try? Self.claudeMdContent(projectType: projectType)
-                .write(to: claudeMdFile, atomically: true, encoding: .utf8)
-        }
+        // Blitz no longer creates CLAUDE.md; one it created unchanged is removed.
+        ShippedClaudeMd.removeIfShipped(projectDir: projectDir, fileManager: fm)
 
         let rulesDir = claudeDir.appendingPathComponent("rules")
         let blitzRules = rulesDir.appendingPathComponent("blitz.md")
         if ProjectPathGuard.isSafeToWrite(blitzRules, under: projectDir) {
             try? fm.createDirectory(at: rulesDir, withIntermediateDirectories: true)
-            try? Self.blitzRulesContent().write(to: blitzRules, atomically: true, encoding: .utf8)
+            Self.writeOwnedFile(Data(Self.blitzRulesContent().utf8), to: blitzRules)
         }
 
         ensureReviewerAgent(projectDir: projectDir)
@@ -374,38 +364,45 @@ struct ProjectAgentConfigService {
         ReviewerAgentInstaller.install(projectDir: projectDir)
     }
 
-    /// Copies agent skills into `<project>/.claude/skills` and `<project>/.agents/skills`:
-    /// skills from the pinned asc skills checkout (fetched once per user, in the
-    /// background), then the skills bundled with Blitz, which win on a name clash.
-    /// When the checkout cannot be fetched, the skills a project already has stay.
+    /// Installs agent skills into `<project>/.claude/skills` and `<project>/.agents/skills`
+    /// with `SkillInstaller` (folders with these names are Blitz-owned; other skills are untouched):
+    /// the skills bundled with Blitz, then, in the background, the skills from the pinned
+    /// asc skills checkout (fetched once per user) except names Blitz bundles.
+    /// Afterwards the project's `.git/info/exclude` gets the files Blitz wrote (`GitExcludeWriter`).
     func ensureProjectSkills(projectDir: URL) {
         let fm = FileManager.default
         let skillDirectories = projectSkillDirectories(projectDir: projectDir)
-            .filter { ProjectPathGuard.isSafeToWrite($0, under: projectDir) }
-
-        for skillsDir in skillDirectories {
-            try? fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
-        }
-
-        if let bundledSkillsDir = Self.bundledProjectSkillsDirectory() {
-            Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, base: projectDir, using: fm)
+        let bundledSkillsDir = Self.bundledProjectSkillsDirectory()
+        var bundledNames = SkillInstaller.bundledSkillNames
+        if let bundledSkillsDir {
+            bundledNames.formUnion((try? fm.contentsOfDirectory(atPath: bundledSkillsDir.path)) ?? [])
+            SkillInstaller.installAll(
+                from: bundledSkillsDir,
+                into: skillDirectories,
+                base: projectDir,
+                sourceLabel: "blitz",
+                fileManager: fm
+            )
         }
 
         Self.removeLegacyASCSkillsClone(projectDir: projectDir, fileManager: fm)
 
-        guard !skillDirectories.isEmpty else { return }
         let checkout = ascSkillsCheckout
         DispatchQueue.global(qos: .utility).async {
             do {
                 try checkout.ensure()
-                Self.syncSkillDirectories(from: checkout.skillsDirectory, into: skillDirectories, base: projectDir, using: fm)
+                SkillInstaller.installAll(
+                    from: checkout.skillsDirectory,
+                    into: skillDirectories,
+                    base: projectDir,
+                    sourceLabel: "asc-skills@\(checkout.commit)",
+                    skipNames: bundledNames,
+                    fileManager: fm
+                )
             } catch {
                 print("[ProjectAgentConfigService] asc skills \(checkout.commit) unavailable (\(error.localizedDescription)); keeping the project's current skills")
             }
-
-            if let bundledSkillsDir = Self.bundledProjectSkillsDirectory() {
-                Self.syncSkillDirectories(from: bundledSkillsDir, into: skillDirectories, base: projectDir, using: fm)
-            }
+            GitExcludeWriter.update(projectDir: projectDir, fileManager: fm)
         }
     }
 
@@ -450,14 +447,72 @@ struct ProjectAgentConfigService {
         blitzMacosToolNames().map { "blitz-macos_\($0)" }
     }
 
-    private static func writeJSON(_ object: [String: Any], to url: URL) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else {
-            return
+    static let rulesRelativePath = ".claude/rules/blitz.md"
+
+    /// The object to merge Blitz's entries into: `[:]` when the file is absent, its
+    /// contents when it parses to a JSON object, nil (logged; do not write) otherwise.
+    static func jsonObjectToMerge(at url: URL, fileManager fm: FileManager = .default) -> [String: Any]? {
+        guard ProjectPathGuard.lexists(url, fm) else { return [:] }
+        guard let data = try? Data(contentsOf: url),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            print("[ProjectAgentConfigService] \(url.path) is not a JSON object (comments or a syntax error?); leaving it unchanged")
+            return nil
+        }
+        return object
+    }
+
+    /// Writes `object` unless the file already holds the same JSON. An existing file is
+    /// backed up first (when `backUp`); if the backup fails, nothing is written.
+    private static func writeJSON(_ object: [String: Any], to url: URL, backUp: Bool = true) {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: object,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ) else { return }
+        if let old = try? Data(contentsOf: url) {
+            if old == data { return }
+            if let oldObject = try? JSONSerialization.jsonObject(with: old) as? NSDictionary,
+               oldObject.isEqual(to: object) { return }
+        }
+        writeReplacing(data, to: url, backUp: backUp)
+    }
+
+    /// Edits `.codex/config.toml` through `CodexConfigEditor`; writes only on a change.
+    private static func updateCodexConfig(at url: URL, rootKeys: [(key: String, value: String)], serverTable: [String]) {
+        var existing: String?
+        if ProjectPathGuard.lexists(url) {
+            guard ProjectPathGuard.isRegularFile(url),
+                  let text = try? String(contentsOf: url, encoding: .utf8) else {
+                print("[ProjectAgentConfigService] \(url.path) is not a readable UTF-8 file; leaving it unchanged")
+                return
+            }
+            existing = text
+        }
+        let edited = CodexConfigEditor.edit(existing, rootKeys: rootKeys, serverTable: serverTable)
+        guard edited != existing else { return }
+        writeReplacing(Data(edited.utf8), to: url, backUp: true)
+    }
+
+    /// Writes a file Blitz owns outright; skipped when the content is unchanged.
+    private static func writeOwnedFile(_ data: Data, to url: URL) {
+        if (try? Data(contentsOf: url)) == data { return }
+        writeReplacing(data, to: url, backUp: false)
+    }
+
+    private static func writeReplacing(_ data: Data, to url: URL, backUp: Bool) {
+        let fm = FileManager.default
+        if backUp, ProjectPathGuard.lexists(url, fm) {
+            do {
+                try UserFileBackup.backUp(url, fileManager: fm)
+            } catch {
+                print("[ProjectAgentConfigService] Could not back up \(url.path) (\(error)); leaving it unchanged")
+                return
+            }
         }
         do {
+            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
         } catch {
-            print("[ProjectAgentConfigService] Failed to write \(url.lastPathComponent): \(error)")
+            print("[ProjectAgentConfigService] Failed to write \(url.path): \(error)")
         }
     }
 
@@ -495,55 +550,9 @@ struct ProjectAgentConfigService {
         return nil
     }
 
-    /// Replaces each skill folder from `sourceSkillsDir` in every destination.
-    /// With a `base`, a destination is skipped when a folder between `base` and
-    /// it is a symbolic link (checked again here because this runs later, in the background).
-    private static func syncSkillDirectories(from sourceSkillsDir: URL, into destinations: [URL], base: URL? = nil, using fm: FileManager) {
-        guard let skillDirs = try? fm.contentsOfDirectory(
-            at: sourceSkillsDir,
-            includingPropertiesForKeys: [.isDirectoryKey]
-        ) else { return }
-
-        for destination in destinations {
-            if let base, !ProjectPathGuard.isSafeToWrite(destination, under: base, fileManager: fm) { continue }
-            for srcSkillDir in skillDirs {
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: srcSkillDir.path, isDirectory: &isDir),
-                      isDir.boolValue else { continue }
-
-                let destSkillDir = destination.appendingPathComponent(srcSkillDir.lastPathComponent)
-                // removeItem deletes a link itself, never what it points to.
-                if ProjectPathGuard.lexists(destSkillDir, fm) {
-                    try? fm.removeItem(at: destSkillDir)
-                }
-                try? fm.copyItem(at: srcSkillDir, to: destSkillDir)
-            }
-        }
-    }
-
     private static func ensureAllowPermission(_ permission: String, in allowList: inout [String]) {
         guard !allowList.contains(permission) else { return }
         allowList.append(permission)
-    }
-
-    private static func claudeMdContent(projectType: ProjectType) -> String {
-        guard let templateURL = Bundle.appResources.url(forResource: "CLAUDE.md", withExtension: "template"),
-              var template = try? String(contentsOf: templateURL, encoding: .utf8) else {
-            return "# Blitz AI Agent Guide\n"
-        }
-
-        let header: String
-        switch projectType {
-        case .swift:
-            header = "Swift Project — Blitz AI Agent Guide"
-        case .reactNative:
-            header = "React Native Project — Blitz AI Agent Guide"
-        case .flutter:
-            header = "Flutter Project — Blitz AI Agent Guide"
-        }
-        template = template.replacingOccurrences(of: "{{PROJECT_TYPE_HEADER}}", with: header)
-
-        return template
     }
 
     private static func blitzRulesContent() -> String {

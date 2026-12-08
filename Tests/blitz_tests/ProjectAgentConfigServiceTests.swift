@@ -170,7 +170,8 @@ private let offlineSkills = ASCSkillsCheckout(
     // Files directly in the project folder are still written.
     #expect(fm.fileExists(atPath: project.appendingPathComponent(".mcp.json").path))
     #expect(fm.fileExists(atPath: project.appendingPathComponent("opencode.json").path))
-    #expect(fm.fileExists(atPath: project.appendingPathComponent("CLAUDE.md").path))
+    // Blitz no longer creates CLAUDE.md.
+    #expect(!fm.fileExists(atPath: project.appendingPathComponent("CLAUDE.md").path))
 }
 
 @Test func projectPathGuardFindsSymlinkedComponents() throws {

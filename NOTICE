@@ -51,3 +51,11 @@ the off-screen search hint) follows @blitzdev/iphone-mcp
     LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
+
+Blitz links SwiftTerm (https://github.com/migueldeicaza/SwiftTerm) into the
+app binary, licensed under the MIT License (the same text as above):
+
+    Copyright (c) 2019-2022 Miguel de Icaza (https://github.com/migueldeicaza)
+    Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)
+    Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com)
+    Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/)
