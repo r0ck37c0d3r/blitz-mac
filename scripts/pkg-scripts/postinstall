@@ -1,211 +1,196 @@
 #!/bin/bash
-# Blitz PKG Postinstall Script
-# Sets up ~/.blitz directory and installs bundled toolchain pieces (Node, iPhone MCP, Python, idb).
+# Blitz setup script. Installs the tools Blitz uses for simulator interaction
+# into ~/.blitz: Node.js runtime, @blitzdev/iphone-mcp, Python 3 + fb-idb and
+# the idb companion. Safe to run again: pieces already at the pinned version
+# are left alone.
 #
-# NOTE: The app itself (Blitz.app) is installed to /Applications by the PKG system,
-# NOT by this script. This script only handles post-installation setup.
+# Callers:
+#   - the installer package, as root (arguments: package path, target, volume);
+#   - the in-app updater, as the user, from
+#     /Applications/Blitz.app/Contents/Resources/pkg-scripts/postinstall with
+#     BLITZ_UPDATE_CONTEXT=auto-update and its output appended to the log;
+#   - install.sh and people building from source, as the user, from a terminal.
+#
+# Usage: postinstall [--no-launch] [--help]
+#   --no-launch  Do not quit and reopen Blitz at the end.
+#                Same as BLITZ_SETUP_NO_LAUNCH=1.
+#
+# Exit status: 0 when every required piece is in place, 1 when one is not
+# (Node.js, Python 3 + fb-idb, idb companion). @blitzdev/iphone-mcp is
+# optional: agent configs fall back to `npx -y @blitzdev/iphone-mcp`.
+# In the updater (BLITZ_UPDATE_CONTEXT=auto-update) only Node.js is required,
+# because the updater reports any non-zero exit as a failed update after the
+# new app is already in place.
+#
+# Testing only: BLITZ_HOME sets the Blitz data folder (default ~/.blitz).
+# The app itself always uses ~/.blitz. With BLITZ_HOME set, the script does
+# not run `idb kill`, which would stop the real install's companions.
+#
+# The log is /tmp/blitz_install.log. Output also goes to the terminal, except
+# under the installer package (root) and the updater (which logs stdout).
 
-set -u  # Error on undefined variables (but not -e, we handle errors manually)
+set -u  # Error on undefined variables (not -e: each step handles its own errors)
 
+NO_LAUNCH="${BLITZ_SETUP_NO_LAUNCH:-0}"
+for arg in "$@"; do
+    case "$arg" in
+        --no-launch) NO_LAUNCH=1 ;;
+        -h|--help)
+            sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
+            exit 0
+            ;;
+        --*) echo "postinstall: unknown option $arg (see --help)" >&2; exit 2 ;;
+        *) ;;  # The installer package passes paths; they are not used.
+    esac
+done
+
+UPDATE_CONTEXT="${BLITZ_UPDATE_CONTEXT:-}"
 IS_ROOT=false
 if [ "$(id -u)" = "0" ]; then
     IS_ROOT=true
 fi
 
-# Run a command as the console user.
+ECHO=true
+if [ "$IS_ROOT" = true ] || [ "$UPDATE_CONTEXT" = "auto-update" ]; then
+    ECHO=false
+fi
+
+LOG="/tmp/blitz_install.log"
+if ! { : >> "$LOG"; } 2>/dev/null; then
+    LOG="${TMPDIR:-/tmp}/blitz_install.log"
+    : >> "$LOG" 2>/dev/null || LOG="/dev/null"
+fi
+chmod 666 "$LOG" 2>/dev/null || true
+
+export CI=true
+export WRANGLER_SEND_METRICS=false
+
+# log: log file only. say: log file and terminal. warn: log file and stderr.
+log() { echo "$*" >> "$LOG"; }
+say() {
+    echo "$*" >> "$LOG"
+    if [ "$ECHO" = true ]; then echo "$*"; fi
+}
+warn() {
+    echo "WARNING: $*" >> "$LOG"
+    if [ "$ECHO" = true ]; then echo "WARNING: $*" >&2; fi
+}
+
+log ""
+log "=== Blitz Postinstall $(date) ==="
+T_POSTINSTALL_START=$(date +%s)
+
+# ----------------------------------------------------------------------------
+# Target user. As root (installer package): the console user. Otherwise: the
+# user running the script.
+# ----------------------------------------------------------------------------
+TARGET_USER=""
+TARGET_HOME=""
+TARGET_UID=""
+if [ "$IS_ROOT" = true ]; then
+    TARGET_USER=$(echo "show State:/Users/ConsoleUser" | scutil | awk '/Name :/ { print $3 }')
+    if [ -n "$TARGET_USER" ] && [ "$TARGET_USER" != "loginwindow" ]; then
+        TARGET_HOME=$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
+        TARGET_UID=$(id -u "$TARGET_USER" 2>/dev/null)
+    fi
+    if [ -z "$TARGET_USER" ] || [ -z "$TARGET_UID" ] || [ -z "$TARGET_HOME" ]; then
+        log "FATAL: Could not detect console user"
+        exit 1
+    fi
+else
+    TARGET_USER=$(id -un)
+    TARGET_UID=$(id -u)
+    TARGET_HOME="${HOME:-}"
+    if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
+        echo "FATAL: HOME is not set to an existing folder" | tee -a "$LOG" >&2
+        exit 1
+    fi
+fi
+
+# Run a command as the target user.
 run_as_user() {
-    if [ "$IS_ROOT" = true ] && [ -n "${CONSOLE_UID:-}" ]; then
-        launchctl asuser "$CONSOLE_UID" sudo -u "$CONSOLE_USER" "$@"
+    if [ "$IS_ROOT" = true ]; then
+        launchctl asuser "$TARGET_UID" sudo -u "$TARGET_USER" "$@"
     else
         "$@"
     fi
 }
 
-LOG="/tmp/blitz_install.log"
+# Hand a path to the target user when running as root.
+own() {
+    if [ "$IS_ROOT" = true ]; then chown -R "$TARGET_USER" "$@" 2>/dev/null || true; fi
+}
 
-export CI=true
-export WRANGLER_SEND_METRICS=false
-
-echo "" >> "$LOG"
-echo "=== Blitz Postinstall $(date) ===" >> "$LOG"
-T_POSTINSTALL_START=$(date +%s)
-
-chmod 666 "$LOG" 2>/dev/null || true
+BLITZ_ROOT="${BLITZ_HOME:-$TARGET_HOME/.blitz}"
+USER_TMPDIR=$(run_as_user getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "/tmp")
+if [ -n "$UPDATE_CONTEXT" ]; then CONTEXT="$UPDATE_CONTEXT"
+elif [ "$IS_ROOT" = true ]; then CONTEXT="pkg"
+else CONTEXT="terminal"; fi
+log "User: $TARGET_USER (UID $TARGET_UID), Blitz folder $BLITZ_ROOT, context $CONTEXT, no-launch $NO_LAUNCH"
 
 show_error() {
-    local message="$1"
-    echo "FATAL: $message" >> "$LOG"
-    run_as_user osascript \
-        -e 'on run argv' \
-        -e 'display dialog (item 1 of argv) with title "Blitz — Installation Failed" buttons {"OK"} default button "OK" with icon stop' \
-        -e 'end run' \
-        -- "$message" 2>/dev/null || true
+    log "FATAL: $1"
+    if [ "$IS_ROOT" = true ]; then
+        run_as_user osascript \
+            -e 'on run argv' \
+            -e 'display dialog (item 1 of argv) with title "Blitz — Installation Failed" buttons {"OK"} default button "OK" with icon stop' \
+            -e 'end run' \
+            -- "$1" 2>/dev/null || true
+    elif [ "$ECHO" = true ]; then
+        echo "ERROR: $1" >&2
+    fi
 }
 
 fail() {
     show_error "$1"
-    echo "=== Postinstall FAILED ===" >> "$LOG"
+    log "=== Postinstall FAILED ==="
     exit 1
 }
 
 show_progress() {
-    local message="$1"
-    echo "PROGRESS: $message" >> "$LOG"
-    run_as_user osascript \
-        -e 'on run argv' \
-        -e 'display notification (item 1 of argv) with title "Blitz Installer"' \
-        -e 'end run' \
-        -- "$message" 2>/dev/null || true
+    say "==> $1"
+    if [ "$IS_ROOT" = true ]; then
+        run_as_user osascript \
+            -e 'on run argv' \
+            -e 'display notification (item 1 of argv) with title "Blitz Installer"' \
+            -e 'end run' \
+            -- "$1" 2>/dev/null || true
+    fi
 }
 
-# Detect console user
-CONSOLE_USER=$(echo "show State:/Users/ConsoleUser" | scutil | awk '/Name :/ { print $3 }')
-CONSOLE_HOME=""
-CONSOLE_UID=""
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "loginwindow" ]; then
-    CONSOLE_HOME=$(eval echo "~$CONSOLE_USER")
-    CONSOLE_UID=$(id -u "$CONSOLE_USER" 2>/dev/null)
-fi
-
-if [ -z "$CONSOLE_USER" ] || [ -z "$CONSOLE_UID" ]; then
-    echo "FATAL: Could not detect console user" >> "$LOG"
-    exit 1
-fi
-
-CONSOLE_TMPDIR=$(run_as_user getconf DARWIN_USER_TEMP_DIR 2>/dev/null || echo "/tmp")
-echo "Console user: $CONSOLE_USER (UID $CONSOLE_UID, home $CONSOLE_HOME)" >> "$LOG"
+# Required pieces that failed, reported at the end.
+FAILED=()
 
 APP_DIR="/Applications/Blitz.app"
 
-# ----------------------------------------------------------------------------
-# FIX PKG RELOCATION (can be removed once Tauri users have migrated)
-# macOS Installer may relocate Blitz.app to a .localized subdirectory when
-# stale pkg receipts from the old Tauri app exist. BundleIsRelocatable=false
-# and pkgutil --forget in preinstall are not sufficient because the installer
-# decides the install path BEFORE preinstall runs. Fix it after the fact.
-# Also forget old receipts now so the NEXT install won't relocate again.
-# ----------------------------------------------------------------------------
-if [ ! -d "$APP_DIR" ]; then
-    for d in /Applications/Blitz.localized /Applications/Blitz-*.localized; do
-        if [ -d "$d/Blitz.app" ]; then
-            echo "Fixing pkg relocation: moving $d/Blitz.app to $APP_DIR" >> "$LOG"
-            mv "$d/Blitz.app" "$APP_DIR"
-            rm -rf "$d"
-            break
-        fi
-    done
-
-    # Forget stale receipts so this doesn't happen on the next upgrade
-    for OLD_ID in dev.blitz.mac dev1.blitz.mac; do
-        pkgutil --forget "$OLD_ID" >> "$LOG" 2>&1 || true
-    done
-fi
-# ----------------------------------------------------------------------------
-
-RESOURCES_DIR="$APP_DIR/Contents/Resources"
-
-# ============================================================================
-# Install Node.js runtime to ~/.blitz/node-runtime
-# ============================================================================
-
-T_NODE_START=$(date +%s)
-NODE_VERSION="v22.16.0"
-BLITZ_NODE_DIR="$CONSOLE_HOME/.blitz/node-runtime"
-NODE_DIR=""
-
-if [ -x "$BLITZ_NODE_DIR/bin/node" ]; then
-    EXISTING_NODE=$("$BLITZ_NODE_DIR/bin/node" --version 2>/dev/null || echo "")
-    if [ "$EXISTING_NODE" = "$NODE_VERSION" ]; then
-        echo "OK: Node.js $NODE_VERSION already installed at $BLITZ_NODE_DIR" >> "$LOG"
-        NODE_DIR="$BLITZ_NODE_DIR/bin"
-    else
-        echo "Node.js version mismatch ($EXISTING_NODE vs $NODE_VERSION), reinstalling..." >> "$LOG"
-        rm -rf "$BLITZ_NODE_DIR"
-    fi
-fi
-
-if [ -z "$NODE_DIR" ]; then
-    echo "Installing Node.js $NODE_VERSION..." >> "$LOG"
-    show_progress "Installing Node.js runtime..."
-
-    ARCH=$(uname -m)
-    if [ "$ARCH" = "arm64" ]; then
-        NODE_ARCH="arm64"
-    else
-        NODE_ARCH="x64"
-    fi
-    NODE_TARBALL="node-${NODE_VERSION}-darwin-${NODE_ARCH}.tar.gz"
-    NODE_URL="https://nodejs.org/dist/${NODE_VERSION}/${NODE_TARBALL}"
-
-    NODE_TMP="/tmp/blitz-node-$$"
-    rm -rf "$NODE_TMP"
-    mkdir -p "$NODE_TMP"
-
-    if curl -fsSL "$NODE_URL" -o "$NODE_TMP/$NODE_TARBALL" 2>> "$LOG"; then
-        mkdir -p "$BLITZ_NODE_DIR"
-        tar -xzf "$NODE_TMP/$NODE_TARBALL" -C "$BLITZ_NODE_DIR" --strip-components=1 2>> "$LOG"
-        if [ "$IS_ROOT" = true ]; then chown -R "$CONSOLE_USER" "$BLITZ_NODE_DIR"; fi
-        echo "Node.js $("$BLITZ_NODE_DIR/bin/node" --version 2>/dev/null) installed to $BLITZ_NODE_DIR" >> "$LOG"
-        NODE_DIR="$BLITZ_NODE_DIR/bin"
-    else
-        echo "ERROR: Failed to download Node.js from $NODE_URL" >> "$LOG"
+if [ "$IS_ROOT" = true ]; then
+    # ------------------------------------------------------------------------
+    # FIX PKG RELOCATION (can be removed once Tauri users have migrated)
+    # macOS Installer may relocate Blitz.app to a .localized subdirectory when
+    # stale pkg receipts from the old Tauri app exist. BundleIsRelocatable=false
+    # and pkgutil --forget in preinstall are not sufficient because the installer
+    # decides the install path BEFORE preinstall runs. Fix it after the fact.
+    # Also forget old receipts now so the NEXT install won't relocate again.
+    # ------------------------------------------------------------------------
+    if [ ! -d "$APP_DIR" ]; then
+        for d in /Applications/Blitz.localized /Applications/Blitz-*.localized; do
+            if [ -d "$d/Blitz.app" ]; then
+                log "Fixing pkg relocation: moving $d/Blitz.app to $APP_DIR"
+                mv "$d/Blitz.app" "$APP_DIR"
+                rm -rf "${d:?}"
+                break
+            fi
+        done
+        for OLD_ID in dev.blitz.mac dev1.blitz.mac; do
+            pkgutil --forget "$OLD_ID" >> "$LOG" 2>&1 || true
+        done
     fi
 
-    rm -rf "$NODE_TMP"
-fi
-
-if [ -z "$NODE_DIR" ] || [ ! -x "$NODE_DIR/node" ]; then
-    fail "Failed to install Node.js $NODE_VERSION. Check /tmp/blitz_install.log for details."
-fi
-echo "Node ready at: $NODE_DIR/node ($("$NODE_DIR/node" --version 2>/dev/null))" >> "$LOG"
-rm -f "$CONSOLE_HOME/.blitz/node-bin-path" 2>/dev/null || true
-
-echo "TIMING: node install took $(( $(date +%s) - T_NODE_START ))s" >> "$LOG"
-
-# ============================================================================
-# Install/update @blitzdev/iphone-mcp in the bundled Node runtime
-# ============================================================================
-
-T_IPHONE_MCP_START=$(date +%s)
-NPM_BIN="$NODE_DIR/npm"
-IPHONE_MCP_BIN="$NODE_DIR/iphone-mcp"
-
-if [ -x "$NPM_BIN" ]; then
-    echo "Installing @blitzdev/iphone-mcp..." >> "$LOG"
-    if run_as_user \
-        env \
-            "HOME=$CONSOLE_HOME" \
-            "PATH=$NODE_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
-            "npm_config_cache=$CONSOLE_TMPDIR/blitz-npm-cache" \
-            "npm_config_loglevel=error" \
-            "npm_config_update_notifier=false" \
-            "$NPM_BIN" install -g --prefix "$BLITZ_NODE_DIR" @blitzdev/iphone-mcp@latest > /dev/null 2>> "$LOG"; then
-        if [ -x "$IPHONE_MCP_BIN" ]; then
-            echo "iphone-mcp ready at: $IPHONE_MCP_BIN" >> "$LOG"
-        else
-            echo "WARNING: iphone-mcp install reported success but binary was not found at $IPHONE_MCP_BIN" >> "$LOG"
-        fi
-    else
-        if [ -x "$IPHONE_MCP_BIN" ]; then
-            echo "WARNING: iphone-mcp refresh failed; keeping existing binary at $IPHONE_MCP_BIN" >> "$LOG"
-        else
-            echo "WARNING: Failed to install @blitzdev/iphone-mcp" >> "$LOG"
-        fi
-    fi
-else
-    echo "WARNING: npm not found at $NPM_BIN; skipping iphone-mcp install" >> "$LOG"
-fi
-
-echo "TIMING: iphone-mcp install took $(( $(date +%s) - T_IPHONE_MCP_START ))s" >> "$LOG"
-
-if [ ! -d "$APP_DIR" ]; then
-    echo "WARNING: Blitz.app not found in /Applications — skipping chown (app may be installed later)." >> "$LOG"
-else
     # Make the app owned by the console user (not root) so the auto-updater
     # can replace it without requiring admin privileges.
-    if [ "$IS_ROOT" = true ]; then
-        chown -R "$CONSOLE_USER" "$APP_DIR" 2>/dev/null || true
-        echo "Chowned $APP_DIR to $CONSOLE_USER" >> "$LOG"
+    if [ -d "$APP_DIR" ]; then
+        own "$APP_DIR"
+        log "Chowned $APP_DIR to $TARGET_USER"
     fi
 fi
 
@@ -213,21 +198,96 @@ fi
 # Create user directories
 # ============================================================================
 
-T_STEP=$(date +%s)
-BLITZ_DIR="$CONSOLE_HOME/.blitz/projects"
-if mkdir -p "$BLITZ_DIR" 2>> "$LOG"; then
+if mkdir -p "$BLITZ_ROOT/projects" 2>> "$LOG"; then
     if [ "$IS_ROOT" = true ]; then
-        chown "$CONSOLE_USER" "$CONSOLE_HOME/.blitz" 2>/dev/null || true
-        chown "$CONSOLE_USER" "$BLITZ_DIR" 2>/dev/null || true
+        chown "$TARGET_USER" "$BLITZ_ROOT" "$BLITZ_ROOT/projects" 2>/dev/null || true
     fi
-    echo "Created $BLITZ_DIR" >> "$LOG"
 else
-    echo "WARNING: Failed to create $BLITZ_DIR" >> "$LOG"
+    fail "Could not create $BLITZ_ROOT/projects. Check $LOG for details."
 fi
-echo "TIMING: create user dirs took $(( $(date +%s) - T_STEP ))s" >> "$LOG"
 
 # ============================================================================
-# Install Python 3 + idb (Facebook iOS Development Bridge)
+# Node.js runtime in ~/.blitz/node-runtime (required)
+# ============================================================================
+
+T_STEP=$(date +%s)
+NODE_VERSION="v22.16.0"
+BLITZ_NODE_DIR="$BLITZ_ROOT/node-runtime"
+NODE_DIR=""
+
+if [ -x "$BLITZ_NODE_DIR/bin/node" ]; then
+    EXISTING_NODE=$("$BLITZ_NODE_DIR/bin/node" --version 2>/dev/null || echo "")
+    if [ "$EXISTING_NODE" = "$NODE_VERSION" ]; then
+        say "OK: Node.js $NODE_VERSION already installed at $BLITZ_NODE_DIR"
+        NODE_DIR="$BLITZ_NODE_DIR/bin"
+    else
+        log "Node.js version mismatch (${EXISTING_NODE:-unknown} vs $NODE_VERSION), reinstalling..."
+        rm -rf "${BLITZ_NODE_DIR:?}"
+    fi
+fi
+
+if [ -z "$NODE_DIR" ]; then
+    show_progress "Installing Node.js $NODE_VERSION..."
+    if [ "$(uname -m)" = "arm64" ]; then NODE_ARCH="arm64"; else NODE_ARCH="x64"; fi
+    NODE_TARBALL="node-${NODE_VERSION}-darwin-${NODE_ARCH}.tar.gz"
+    NODE_URL="https://nodejs.org/dist/${NODE_VERSION}/${NODE_TARBALL}"
+    NODE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/blitz-node.XXXXXX")
+
+    if curl -fsSL "$NODE_URL" -o "$NODE_TMP/$NODE_TARBALL" 2>> "$LOG" \
+        && mkdir -p "$BLITZ_NODE_DIR" \
+        && tar -xzf "$NODE_TMP/$NODE_TARBALL" -C "$BLITZ_NODE_DIR" --strip-components=1 2>> "$LOG"; then
+        own "$BLITZ_NODE_DIR"
+        NODE_DIR="$BLITZ_NODE_DIR/bin"
+        say "Node.js $("$NODE_DIR/node" --version 2>/dev/null) installed to $BLITZ_NODE_DIR"
+    else
+        log "ERROR: Failed to download or unpack Node.js from $NODE_URL"
+        rm -rf "${BLITZ_NODE_DIR:?}"
+    fi
+    rm -rf "${NODE_TMP:?}"
+fi
+
+if [ -z "$NODE_DIR" ] || [ ! -x "$NODE_DIR/node" ]; then
+    fail "Failed to install Node.js $NODE_VERSION. Check $LOG for details."
+fi
+rm -f "$BLITZ_ROOT/node-bin-path" 2>/dev/null || true
+log "TIMING: node install took $(( $(date +%s) - T_STEP ))s"
+
+# ============================================================================
+# @blitzdev/iphone-mcp in the bundled Node runtime (optional)
+# ============================================================================
+
+T_STEP=$(date +%s)
+NPM_BIN="$NODE_DIR/npm"
+IPHONE_MCP_BIN="$NODE_DIR/iphone-mcp"
+IPHONE_MCP_NOTE="the blitz-iphone MCP server falls back to 'npx -y @blitzdev/iphone-mcp'. Upstream marked the package deprecated on 2026-12-08."
+
+if [ -x "$NPM_BIN" ]; then
+    show_progress "Installing @blitzdev/iphone-mcp..."
+    if run_as_user \
+        env \
+            "HOME=$TARGET_HOME" \
+            "PATH=$NODE_DIR:/usr/bin:/bin:/usr/sbin:/sbin" \
+            "npm_config_cache=$USER_TMPDIR/blitz-npm-cache" \
+            "npm_config_loglevel=error" \
+            "npm_config_update_notifier=false" \
+            "$NPM_BIN" install -g --prefix "$BLITZ_NODE_DIR" @blitzdev/iphone-mcp@latest > /dev/null 2>> "$LOG"; then
+        if [ -x "$IPHONE_MCP_BIN" ]; then
+            say "OK: iphone-mcp ready at $IPHONE_MCP_BIN"
+        else
+            warn "npm installed @blitzdev/iphone-mcp but $IPHONE_MCP_BIN is missing; $IPHONE_MCP_NOTE"
+        fi
+    elif [ -x "$IPHONE_MCP_BIN" ]; then
+        warn "Could not refresh @blitzdev/iphone-mcp from npm; keeping the installed copy at $IPHONE_MCP_BIN"
+    else
+        warn "npm could not provide @blitzdev/iphone-mcp; $IPHONE_MCP_NOTE"
+    fi
+else
+    warn "npm not found at $NPM_BIN; skipping @blitzdev/iphone-mcp"
+fi
+log "TIMING: iphone-mcp install took $(( $(date +%s) - T_STEP ))s"
+
+# ============================================================================
+# Python 3 + fb-idb and the idb companion
 # ============================================================================
 
 # Install or upgrade idb_companion in ~/.blitz/idb-companion.
@@ -238,7 +298,7 @@ echo "TIMING: create user dirs took $(( $(date +%s) - T_STEP ))s" >> "$LOG"
 # verified next to the old one and swapped in only once complete; the old
 # build is kept as ~/.blitz/idb-companion-<version>.bak.
 install_idb_companion() {
-    local blitz_root="$CONSOLE_HOME/.blitz"
+    local blitz_root="$BLITZ_ROOT"
     local dir="$blitz_root/idb-companion"
     local marker_name=".blitz-idb-companion-version"
     local want url sha strip layout
@@ -269,30 +329,30 @@ install_idb_companion() {
         have="1.1.8"
     fi
     if [ "$have" = "$want" ] && [ -x "$dir/bin/idb_companion" ]; then
-        echo "OK: idb-companion $want already installed at $dir" >> "$LOG"
+        say "OK: idb companion $want already installed at $dir"
         return 0
     fi
 
-    echo "Installing idb-companion $want (found: ${have:-none})..." >> "$LOG"
+    show_progress "Installing idb companion $want (found: ${have:-none})..."
     local stage="$blitz_root/.idb-companion-staging"
     local tgz="$blitz_root/.idb-companion-download.tar.gz"
     rm -rf "${stage:?}" "${tgz:?}"
     mkdir -p "$stage" || return 1
 
     if ! curl -fsSL "$url" -o "$tgz" 2>> "$LOG"; then
-        echo "WARNING: Failed to download idb-companion from $url; keeping existing install" >> "$LOG"
+        warn "Failed to download idb companion from $url; keeping existing install"
         rm -rf "${stage:?}" "${tgz:?}"
         return 1
     fi
     local actual
     actual=$(shasum -a 256 "$tgz" | awk '{print $1}')
     if [ "$actual" != "$sha" ]; then
-        echo "WARNING: idb-companion checksum mismatch (got $actual, want $sha); keeping existing install" >> "$LOG"
+        warn "idb companion checksum mismatch (got $actual, want $sha); keeping existing install"
         rm -rf "${stage:?}" "${tgz:?}"
         return 1
     fi
     if ! tar -xzf "$tgz" -C "$stage" --strip-components="$strip" 2>> "$LOG"; then
-        echo "WARNING: Failed to extract idb-companion; keeping existing install" >> "$LOG"
+        warn "Failed to extract idb companion; keeping existing install"
         rm -rf "${stage:?}" "${tgz:?}"
         return 1
     fi
@@ -309,18 +369,18 @@ exec "$(cd "$(dirname "$0")/.." && pwd -P)/idb_companion" "$@"
 WRAPPER
         chmod 755 "$stage/bin/idb_companion"
         if [ ! -x "$stage/idb_companion" ]; then
-            echo "WARNING: idb-companion archive has no idb_companion binary; keeping existing install" >> "$LOG"
+            warn "idb companion archive has no idb_companion binary; keeping existing install"
             rm -rf "${stage:?}"
             return 1
         fi
     fi
     if [ ! -x "$stage/bin/idb_companion" ]; then
-        echo "WARNING: idb-companion archive has no bin/idb_companion; keeping existing install" >> "$LOG"
+        warn "idb companion archive has no bin/idb_companion; keeping existing install"
         rm -rf "${stage:?}"
         return 1
     fi
     printf '%s\n' "$want" > "$stage/$marker_name"
-    if [ "$IS_ROOT" = true ]; then chown -R "$CONSOLE_USER" "$stage"; fi
+    own "$stage"
 
     # Companions started from the old build keep serving the old (broken)
     # binary until they exit, and idb reuses them through /tmp/idb/state.
@@ -331,13 +391,13 @@ WRAPPER
         backup="$blitz_root/idb-companion-${have:-unknown}.bak"
         rm -rf "${backup:?}"
         if ! mv "$dir" "$backup"; then
-            echo "WARNING: Could not move old idb-companion aside; keeping it" >> "$LOG"
+            warn "Could not move old idb companion aside; keeping it"
             rm -rf "${stage:?}"
             return 1
         fi
     fi
     if ! mv "$stage" "$dir"; then
-        echo "WARNING: Could not move new idb-companion into place; restoring old one" >> "$LOG"
+        warn "Could not move new idb companion into place; restoring old one"
         if [ -n "$backup" ]; then mv "$backup" "$dir"; fi
         rm -rf "${stage:?}"
         return 1
@@ -345,104 +405,114 @@ WRAPPER
 
     # Forget companions recorded in /tmp/idb/state (now dead or stale).
     # `idb kill` clears the state first, then raises on already-dead pids;
-    # that error is harmless, so its output is discarded.
-    if [ -x "$blitz_root/python/bin/idb" ]; then
+    # that error is harmless, so its output is discarded. Skipped for a test
+    # BLITZ_HOME: the companions in that state file belong to the real install.
+    if [ -z "${BLITZ_HOME:-}" ] && [ -x "$blitz_root/python/bin/idb" ]; then
         run_as_user "$blitz_root/python/bin/idb" kill > /dev/null 2>&1 || true
     fi
-    echo "idb-companion $want installed to $dir${backup:+ (previous build kept at $backup)}" >> "$LOG"
+    say "idb companion $want installed to $dir${backup:+ (previous build kept at $backup)}"
 }
 
-T_IDB_START=$(date +%s)
-BLITZ_PYTHON_DIR="$CONSOLE_HOME/.blitz/python"
+T_STEP=$(date +%s)
+BLITZ_PYTHON_DIR="$BLITZ_ROOT/python"
 IDB_CLI_PATH="$BLITZ_PYTHON_DIR/bin/idb"
 # fb-idb client version verified against the companion builds above.
 FB_IDB_VERSION="1.1.7"
 
-if [ "${BLITZ_UPDATE_CONTEXT:-}" = "auto-update" ]; then
+installed_fb_idb() {
+    if [ -x "$BLITZ_PYTHON_DIR/bin/python3" ]; then
+        "$BLITZ_PYTHON_DIR/bin/python3" -c 'import importlib.metadata as m; print(m.version("fb-idb"))' 2>/dev/null || true
+    fi
+}
+
+if [ "$UPDATE_CONTEXT" = "auto-update" ]; then
     # Auto-update skips the heavy Python bootstrap, but a stale companion is
     # one download and is how existing users get companion fixes.
-    echo "Auto-update: skipping Python + fb-idb bootstrap, checking idb-companion only" >> "$LOG"
-    install_idb_companion || true
+    log "Auto-update: skipping Python + fb-idb bootstrap, checking idb companion only"
+    install_idb_companion || warn "idb companion was not updated"
 else
-    INSTALLED_FB_IDB=""
-    if [ -x "$BLITZ_PYTHON_DIR/bin/python3" ]; then
-        INSTALLED_FB_IDB=$("$BLITZ_PYTHON_DIR/bin/python3" -c 'import importlib.metadata as m; print(m.version("fb-idb"))' 2>/dev/null || echo "")
-    fi
+    INSTALLED_FB_IDB=$(installed_fb_idb)
     if [ -x "$IDB_CLI_PATH" ] && [ "$INSTALLED_FB_IDB" = "$FB_IDB_VERSION" ]; then
-        echo "OK: fb-idb $FB_IDB_VERSION already installed at $IDB_CLI_PATH" >> "$LOG"
+        say "OK: fb-idb $FB_IDB_VERSION already installed at $IDB_CLI_PATH"
     else
-        echo "Installing Python 3 + fb-idb $FB_IDB_VERSION (found: ${INSTALLED_FB_IDB:-none})..." >> "$LOG"
-        show_progress "Installing idb (iOS Development Bridge)..."
+        show_progress "Installing Python 3 + fb-idb $FB_IDB_VERSION (found: ${INSTALLED_FB_IDB:-none})..."
 
-        # [1] Download pre-built Python 3
+        # [1] Pre-built Python 3
         if [ ! -x "$BLITZ_PYTHON_DIR/bin/python3" ]; then
-            echo "Downloading pre-built Python 3..." >> "$LOG"
-            ARCH=$(uname -m)
-            if [ "$ARCH" = "arm64" ]; then
+            if [ "$(uname -m)" = "arm64" ]; then
                 PYTHON_URL="https://github.com/indygreg/python-build-standalone/releases/download/20241206/cpython-3.12.8+20241206-aarch64-apple-darwin-install_only.tar.gz"
             else
                 PYTHON_URL="https://github.com/indygreg/python-build-standalone/releases/download/20241206/cpython-3.12.8+20241206-x86_64-apple-darwin-install_only.tar.gz"
             fi
-
-            PYTHON_TMP="/tmp/blitz-python-$$"
-            rm -rf "$PYTHON_TMP"
-            mkdir -p "$PYTHON_TMP"
-
-            if curl -fsSL "$PYTHON_URL" -o "$PYTHON_TMP/python.tar.gz" 2>> "$LOG"; then
-                mkdir -p "$BLITZ_PYTHON_DIR"
-                tar -xzf "$PYTHON_TMP/python.tar.gz" -C "$BLITZ_PYTHON_DIR" --strip-components=1 2>> "$LOG"
-                if [ "$IS_ROOT" = true ]; then chown -R "$CONSOLE_USER" "$BLITZ_PYTHON_DIR"; fi
-                echo "Python 3 installed to $BLITZ_PYTHON_DIR ($($BLITZ_PYTHON_DIR/bin/python3 --version 2>/dev/null))" >> "$LOG"
+            PYTHON_TMP=$(mktemp -d "${TMPDIR:-/tmp}/blitz-python.XXXXXX")
+            if curl -fsSL "$PYTHON_URL" -o "$PYTHON_TMP/python.tar.gz" 2>> "$LOG" \
+                && mkdir -p "$BLITZ_PYTHON_DIR" \
+                && tar -xzf "$PYTHON_TMP/python.tar.gz" -C "$BLITZ_PYTHON_DIR" --strip-components=1 2>> "$LOG"; then
+                own "$BLITZ_PYTHON_DIR"
+                say "Python 3 installed to $BLITZ_PYTHON_DIR ($("$BLITZ_PYTHON_DIR/bin/python3" --version 2>/dev/null))"
             else
-                echo "WARNING: Failed to download Python 3" >> "$LOG"
+                warn "Failed to download or unpack Python 3 from $PYTHON_URL"
             fi
-
-            rm -rf "$PYTHON_TMP"
+            rm -rf "${PYTHON_TMP:?}"
         else
-            echo "OK: Python 3 already installed at $BLITZ_PYTHON_DIR/bin/python3" >> "$LOG"
+            log "OK: Python 3 already installed at $BLITZ_PYTHON_DIR/bin/python3"
         fi
 
-        # [2] pip install the pinned fb-idb client
+        # [2] The pinned fb-idb client
         if [ -x "$BLITZ_PYTHON_DIR/bin/pip3" ]; then
-            echo "Installing fb-idb $FB_IDB_VERSION via pip..." >> "$LOG"
-            if run_as_user \
-                "$BLITZ_PYTHON_DIR/bin/pip3" install "fb-idb==$FB_IDB_VERSION" > /dev/null 2>> "$LOG"; then
-                echo "fb-idb $FB_IDB_VERSION installed successfully" >> "$LOG"
+            if run_as_user "$BLITZ_PYTHON_DIR/bin/pip3" install --disable-pip-version-check \
+                "fb-idb==$FB_IDB_VERSION" > /dev/null 2>> "$LOG"; then
+                log "fb-idb $FB_IDB_VERSION installed via pip"
             else
-                echo "WARNING: pip install fb-idb==$FB_IDB_VERSION failed" >> "$LOG"
+                warn "pip install fb-idb==$FB_IDB_VERSION failed"
             fi
         else
-            echo "WARNING: pip3 not found, cannot install fb-idb" >> "$LOG"
+            warn "pip3 not found in $BLITZ_PYTHON_DIR, cannot install fb-idb"
         fi
 
-        if [ -x "$IDB_CLI_PATH" ]; then
-            echo "OK: idb CLI ready at $IDB_CLI_PATH" >> "$LOG"
+        if [ -x "$IDB_CLI_PATH" ] && [ "$(installed_fb_idb)" = "$FB_IDB_VERSION" ]; then
+            say "OK: fb-idb $FB_IDB_VERSION ready at $IDB_CLI_PATH"
         else
-            echo "WARNING: idb CLI not found at $IDB_CLI_PATH after installation" >> "$LOG"
+            FAILED+=("Python 3 + fb-idb $FB_IDB_VERSION")
         fi
     fi
 
     # Independent of whether the idb CLI was already present.
-    install_idb_companion || true
+    install_idb_companion || FAILED+=("idb companion")
 fi
-echo "TIMING: python + idb took $(( $(date +%s) - T_IDB_START ))s" >> "$LOG"
+log "TIMING: python + idb took $(( $(date +%s) - T_STEP ))s"
 
 # ============================================================================
-# Launch Blitz.app
+# Reopen Blitz.app (skipped with --no-launch)
 # ============================================================================
 
-echo "Launching Blitz.app..." >> "$LOG"
-# Quit any running Blitz app so `open` launches the new one.
-# The old Tauri app's executable is "app" (not "Blitz"), so killall won't work.
-# osascript quit-by-bundle-ID works for both old Tauri and new native app.
-run_as_user osascript -e 'tell application id "dev.blitz.mac" to quit' 2>/dev/null || true
-run_as_user osascript -e 'tell application id "dev1.blitz.mac" to quit' 2>/dev/null || true
-run_as_user osascript -e 'tell application id "com.blitz.macos" to quit' 2>/dev/null || true
-sleep 1
-run_as_user open /Applications/Blitz.app 2>> "$LOG" \
-    && echo "Blitz.app launched" >> "$LOG" \
-    || echo "WARNING: Failed to launch Blitz.app" >> "$LOG"
+if [ "$NO_LAUNCH" = "1" ]; then
+    log "Not reopening Blitz (--no-launch)"
+elif [ ! -d "$APP_DIR" ]; then
+    log "Not reopening Blitz: $APP_DIR not found"
+else
+    say "Reopening $APP_DIR..."
+    # Quit any running Blitz app so `open` launches the new one.
+    # The old Tauri app's executable is "app" (not "Blitz"), so killall won't work.
+    # osascript quit-by-bundle-ID works for both old Tauri and new native app.
+    run_as_user osascript -e 'tell application id "dev.blitz.mac" to quit' 2>/dev/null || true
+    run_as_user osascript -e 'tell application id "dev1.blitz.mac" to quit' 2>/dev/null || true
+    run_as_user osascript -e 'tell application id "com.blitz.macos" to quit' 2>/dev/null || true
+    sleep 1
+    if run_as_user open "$APP_DIR" 2>> "$LOG"; then
+        log "Blitz.app launched"
+    else
+        warn "Failed to launch $APP_DIR"
+    fi
+fi
 
-echo "TIMING: postinstall total took $(( $(date +%s) - T_POSTINSTALL_START ))s" >> "$LOG"
-echo "=== Postinstall completed ===" >> "$LOG"
+log "TIMING: postinstall total took $(( $(date +%s) - T_POSTINSTALL_START ))s"
+
+if [ "${#FAILED[@]}" -gt 0 ]; then
+    show_error "Blitz setup could not install: ${FAILED[*]}. Simulator taps and swipes need these. Run the setup again later; details are in $LOG."
+    log "=== Postinstall FAILED ==="
+    exit 1
+fi
+say "Blitz setup complete. Log: $LOG"
+log "=== Postinstall completed ==="
 exit 0

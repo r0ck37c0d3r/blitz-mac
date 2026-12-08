@@ -1,0 +1,396 @@
+#!/bin/bash
+# Installs Blitz (https://github.com/r0ck37c0d3r/blitz-mac) from the latest
+# GitHub release of this fork:
+#
+#   curl -fsSL https://raw.githubusercontent.com/r0ck37c0d3r/blitz-mac/master/install.sh | bash
+#
+# Pass options after `bash -s --`:
+#
+#   curl -fsSL https://raw.githubusercontent.com/r0ck37c0d3r/blitz-mac/master/install.sh | bash -s -- --replace
+#
+# What it does: checks the Mac, downloads Blitz.app.zip (Apple silicon) or
+# Blitz-x86_64.app.zip (Intel) and SHA256SUMS.txt from the release, checks
+# the checksum, bundle id and code signature, installs the app to
+# /Applications (or ~/Applications when /Applications is not writable), then
+# runs the app's setup script, which installs Blitz's simulator tools into
+# ~/.blitz. It never uses sudo and never opens the app unless --open is given.
+#
+# Environment overrides, for testing only:
+#   BLITZ_INSTALL_DIR       folder to install Blitz.app into (default /Applications)
+#   BLITZ_RELEASE_BASE_URL  releases URL (default https://github.com/r0ck37c0d3r/blitz-mac/releases);
+#                           files are read from <base>/latest/download/<asset> or
+#                           <base>/download/<tag>/<asset>
+#   BLITZ_HOME              Blitz data folder (default ~/.blitz); passed to the setup script
+#   BLITZ_SETUP_SCRIPT      setup script to run instead of the installed app's own
+
+main() {
+    set -euo pipefail
+
+    local REPO="r0ck37c0d3r/blitz-mac"
+    local BUNDLE_ID="com.blitz.macos"
+    local README_URL="https://github.com/$REPO#build-from-source"
+    local INSTALL_URL="https://raw.githubusercontent.com/$REPO/master/install.sh"
+    local BASE_URL="${BLITZ_RELEASE_BASE_URL:-https://github.com/$REPO/releases}"
+    local BLITZ_DATA="${BLITZ_HOME:-$HOME/.blitz}"
+
+    local opt_replace=0 opt_open=0 opt_skip_setup=0 opt_uninstall=0 opt_purge=0 opt_version=""
+
+    # ---------------------------------------------------------------- output
+    local BOLD="" RESET=""
+    if [ -t 1 ]; then BOLD=$(printf '\033[1m'); RESET=$(printf '\033[0m'); fi
+    step() { printf '%s==> %s%s\n' "$BOLD" "$1" "$RESET"; }
+    info() { printf '    %s\n' "$1"; }
+    warn() { printf 'Warning: %s\n' "$1" >&2; }
+    die() { printf 'Error: %s\n' "$1" >&2; exit 1; }
+
+    usage() {
+        cat <<EOF
+Install Blitz from the GitHub releases of $REPO.
+
+Usage:
+  curl -fsSL $INSTALL_URL | bash
+  curl -fsSL $INSTALL_URL | bash -s -- [options]
+  bash install.sh [options]
+
+Options:
+  --version vX.Y.Z  Install this release instead of the latest one.
+  --replace         Replace an existing Blitz.app that is not a build of this fork.
+  --open            Open Blitz when the install is done.
+  --skip-setup      Do not run the setup script (Node.js, iphone-mcp, Python, idb) after installing.
+  --uninstall       Remove Blitz.app. Keeps your data in ~/.blitz.
+  --purge           With --uninstall: also remove ~/.blitz, after showing what it holds and
+                    asking for confirmation in the terminal.
+  -h, --help        Show this help.
+EOF
+    }
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --replace) opt_replace=1 ;;
+            --open) opt_open=1 ;;
+            --skip-setup) opt_skip_setup=1 ;;
+            --uninstall) opt_uninstall=1 ;;
+            --purge) opt_purge=1 ;;
+            --version)
+                [ $# -ge 2 ] || die "--version needs a value, for example --version v1.0.36"
+                opt_version="$2"; shift ;;
+            --version=*) opt_version="${1#--version=}" ;;
+            -h|--help) usage; exit 0 ;;
+            *) usage >&2; die "unknown option: $1" ;;
+        esac
+        shift
+    done
+    if [ "$opt_purge" = 1 ] && [ "$opt_uninstall" = 0 ]; then
+        die "--purge only works together with --uninstall"
+    fi
+    if [ -n "$opt_version" ]; then
+        case "$opt_version" in v*) ;; *) opt_version="v$opt_version" ;; esac
+        grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$opt_version" \
+            || die "--version must look like v1.2.3, got $opt_version"
+    fi
+
+    # ------------------------------------------------------- helper functions
+    plist_value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null || true; }
+
+    # Prints one line describing who signed an app.
+    signer_of() {
+        local details team
+        details=$(codesign -dv "$1" 2>&1 || true)
+        team=$(printf '%s\n' "$details" | awk -F= '/^TeamIdentifier=/ {print $2}')
+        if grep -q '^Signature=adhoc' <<< "$details"; then
+            echo "ad-hoc signature, no team"
+        elif [ -n "$team" ] && [ "$team" != "not set" ]; then
+            echo "signed by Apple Developer team $team"
+        else
+            echo "unsigned or unreadable signature"
+        fi
+    }
+
+    # A build of this fork carries BlitzSourceRepository in its Info.plist
+    # (written by scripts/bundle.sh).
+    is_fork_build() {
+        [ "$(plist_value "$1" CFBundleIdentifier)" = "$BUNDLE_ID" ] \
+            && [ "$(plist_value "$1" BlitzSourceRepository)" = "$REPO" ]
+    }
+
+    app_running() { pgrep -f "^$1/Contents/MacOS/" > /dev/null 2>&1; }
+
+    # Quits the Blitz running from $1, if any. Returns non-zero if it is still running.
+    quit_app() {
+        local app="$1"
+        app_running "$app" || return 0
+        step "Quitting Blitz (running from $app)"
+        osascript -e "tell application id \"$BUNDLE_ID\" to quit" > /dev/null 2>&1 || true
+        for _ in $(seq 1 30); do
+            app_running "$app" || { info "Blitz quit."; return 0; }
+            sleep 1
+        done
+        return 1
+    }
+
+    # Downloads $1 to $2. Returns 0, or 4 for HTTP 404, or 1 for other errors.
+    fetch() {
+        local code
+        code=$(curl -sSL --retry 2 --connect-timeout 20 -w '%{http_code}' -o "$2" "$1" 2>/dev/null) || code="${code:-000}"
+        case "$code" in
+            200) return 0 ;;
+            404) return 4 ;;
+            *) warn "downloading $1 failed (HTTP $code)"; return 1 ;;
+        esac
+    }
+
+    # ---------------------------------------------------------- uninstall
+    if [ "$opt_uninstall" = 1 ]; then
+        local found=0 dir app
+        for dir in "${BLITZ_INSTALL_DIR:-/Applications}" "$HOME/Applications"; do
+            app="$dir/Blitz.app"
+            [ -d "$app" ] || continue
+            found=1
+            if ! is_fork_build "$app"; then
+                warn "$app is not a build of $REPO; leaving it alone. Remove it yourself with: rm -rf \"$app\""
+                continue
+            fi
+            quit_app "$app" || die "Blitz is still running from $app. Quit it and run this again."
+            step "Removing $app"
+            rm -rf "${app:?}"
+        done
+        [ "$found" = 1 ] || info "No Blitz.app found in ${BLITZ_INSTALL_DIR:-/Applications} or $HOME/Applications."
+        if [ "$opt_purge" = 1 ]; then
+            if [ ! -d "$BLITZ_DATA" ]; then
+                info "$BLITZ_DATA does not exist."
+            else
+                step "$BLITZ_DATA holds:"
+                (cd "$BLITZ_DATA" && du -sh -- * .[!.]* 2>/dev/null | sed 's/^/    /') || true
+                info "This includes your App Store Connect credentials and, in projects/, the projects created in Blitz."
+                local answer=""
+                if { exec 3</dev/tty; } 2>/dev/null; then
+                    printf 'Type "delete" to remove %s: ' "$BLITZ_DATA" > /dev/tty
+                    read -r answer <&3 || true
+                    exec 3<&-
+                fi
+                if [ "$answer" = "delete" ]; then
+                    rm -rf "${BLITZ_DATA:?}"
+                    info "Removed $BLITZ_DATA."
+                else
+                    info "Kept $BLITZ_DATA. To remove it yourself: rm -rf \"$BLITZ_DATA\""
+                fi
+            fi
+        else
+            info "Your data in $BLITZ_DATA is kept. Remove it too with --uninstall --purge."
+        fi
+        exit 0
+    fi
+
+    # ---------------------------------------------------------- checks
+    step "Checking this Mac"
+    [ "$(uname -s)" = "Darwin" ] || die "Blitz runs on macOS only."
+    local macos major
+    macos=$(sw_vers -productVersion)
+    major="${macos%%.*}"
+    [ "$major" -ge 14 ] 2>/dev/null || die "Blitz needs macOS 14 or later; this Mac has macOS $macos."
+
+    local arch asset
+    arch=$(uname -m)
+    if [ "$arch" = "x86_64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
+        arch="arm64"  # A Rosetta shell on Apple silicon.
+    fi
+    case "$arch" in
+        arm64) asset="Blitz.app.zip" ;;
+        x86_64) asset="Blitz-x86_64.app.zip" ;;
+        *) die "unsupported CPU architecture: $arch" ;;
+    esac
+    info "macOS $macos, $arch"
+
+    local tool
+    for tool in curl ditto shasum codesign osascript pgrep; do
+        command -v "$tool" > /dev/null 2>&1 || die "$tool is required but was not found."
+    done
+
+    local devdir
+    devdir=$(xcode-select -p 2>/dev/null || true)
+    case "$devdir" in
+        "") warn "Xcode was not found. Blitz installs, but simulators need Xcode 16 or later from the App Store." ;;
+        */CommandLineTools*) warn "only the Command Line Tools are selected ($devdir). Simulators need full Xcode 16 or later; after installing it, run: sudo xcode-select -s /Applications/Xcode.app" ;;
+        *) info "Xcode: $devdir" ;;
+    esac
+    if [ "$arch" = "x86_64" ]; then
+        info "Intel Mac: simulator taps and swipes do not work with Xcode 27 (idb companion v1.1.8)."
+    fi
+
+    # ---------------------------------------------------------- destination
+    local install_dir="${BLITZ_INSTALL_DIR:-/Applications}"
+    if [ ! -d "$install_dir" ] || [ ! -w "$install_dir" ]; then
+        if [ -z "${BLITZ_INSTALL_DIR:-}" ]; then
+            install_dir="$HOME/Applications"
+            mkdir -p "$install_dir"
+            info "/Applications is not writable for $(id -un); installing to $install_dir instead."
+            info "The in-app updater only updates /Applications/Blitz.app; run this script again to update."
+        else
+            die "$install_dir is not a writable folder."
+        fi
+    fi
+    local dest="$install_dir/Blitz.app"
+
+    local upgrade=0
+    if [ -e "$dest" ]; then
+        if is_fork_build "$dest"; then
+            upgrade=1
+            info "Found Blitz $(plist_value "$dest" CFBundleShortVersionString) from $REPO at $dest; upgrading it in place."
+        elif [ "$opt_replace" = 1 ]; then
+            info "Replacing $dest (not a build of $REPO; --replace given)."
+        else
+            local other_id other_version other_signer
+            other_id=$(plist_value "$dest" CFBundleIdentifier)
+            other_version=$(plist_value "$dest" CFBundleShortVersionString)
+            other_signer=$(signer_of "$dest")
+            {
+                echo
+                echo "Error: $dest is not a build of $REPO."
+                echo "  Bundle id ${other_id:-unknown}, version ${other_version:-unknown}, $other_signer."
+                if [ "$other_signer" = "ad-hoc signature, no team" ]; then
+                    echo "  It may be a build from source made before builds were marked, or of another source."
+                else
+                    echo "  It is probably the original Blitz or another distribution."
+                fi
+                echo "Nothing has been changed. To install this fork:"
+                echo "  1. Quit Blitz."
+                echo "  2. Remove the existing app:  rm -rf \"$dest\""
+                echo "  3. Run the installer again:  curl -fsSL $INSTALL_URL | bash"
+                echo "Or let the installer replace it:"
+                echo "  curl -fsSL $INSTALL_URL | bash -s -- --replace"
+                echo "Your data in ~/.blitz is kept either way."
+            } >&2
+            exit 1
+        fi
+    fi
+
+    # ---------------------------------------------------------- download
+    local work
+    work=$(mktemp -d "${TMPDIR:-/tmp}/blitz-install.XXXXXX")
+    # shellcheck disable=SC2064  # expand $work now: it is local to main
+    trap "rm -rf '$work'" EXIT
+
+    local base what
+    if [ -n "$opt_version" ]; then
+        base="$BASE_URL/download/$opt_version"; what="release $opt_version"
+    else
+        base="$BASE_URL/latest/download"; what="the latest release"
+    fi
+
+    step "Downloading $asset from $what"
+    local rc=0
+    fetch "$base/SHA256SUMS.txt" "$work/SHA256SUMS.txt" || rc=$?
+    if [ "$rc" = 4 ]; then
+        die "$REPO has no published release${opt_version:+ $opt_version} with downloads yet. Build Blitz from source instead: $README_URL"
+    elif [ "$rc" != 0 ]; then
+        die "could not download SHA256SUMS.txt from $base. Check your connection and try again."
+    fi
+    rc=0
+    fetch "$base/$asset" "$work/$asset" || rc=$?
+    if [ "$rc" = 4 ]; then
+        die "$what has no $asset. Build Blitz from source instead: $README_URL"
+    elif [ "$rc" != 0 ]; then
+        die "could not download $asset from $base. Check your connection and try again."
+    fi
+
+    step "Checking the download"
+    local want_sha got_sha
+    want_sha=$(awk -v f="$asset" '{name=$2; sub(/^\*/, "", name)} name == f {print $1; exit}' "$work/SHA256SUMS.txt")
+    [ -n "$want_sha" ] || die "SHA256SUMS.txt has no entry for $asset."
+    got_sha=$(shasum -a 256 "$work/$asset" | awk '{print $1}')
+    if [ "$got_sha" != "$want_sha" ]; then
+        die "checksum mismatch for $asset (expected $want_sha, got $got_sha). Nothing was installed."
+    fi
+    info "SHA-256 $got_sha matches SHA256SUMS.txt"
+
+    mkdir "$work/unpacked"
+    ditto -x -k "$work/$asset" "$work/unpacked" || die "could not unpack $asset."
+    local new_app="$work/unpacked/Blitz.app"
+    [ -d "$new_app" ] || die "$asset does not contain Blitz.app."
+    [ "$(plist_value "$new_app" CFBundleIdentifier)" = "$BUNDLE_ID" ] \
+        || die "unexpected bundle id '$(plist_value "$new_app" CFBundleIdentifier)' in $asset."
+    [ -x "$new_app/Contents/MacOS/Blitz" ] || die "the app in $asset has no executable."
+    codesign --verify --deep --strict "$new_app" 2> "$work/codesign.err" \
+        || die "the code signature of the downloaded app is invalid: $(cat "$work/codesign.err")"
+    local new_version
+    new_version=$(plist_value "$new_app" CFBundleShortVersionString)
+    info "Blitz $new_version, bundle id $BUNDLE_ID, $(signer_of "$new_app"), signature valid"
+
+    # ---------------------------------------------------------- install
+    if app_running "$dest"; then
+        quit_app "$dest" || die "Blitz is still running from $dest and did not quit. Quit it and run this again. Nothing was changed."
+    fi
+
+    step "Installing to $dest"
+    local staging="$install_dir/.Blitz.app.installing.$$"
+    local old="$install_dir/.Blitz.app.old.$$"
+    rm -rf "${staging:?}"
+    ditto "$new_app" "$staging" || { rm -rf "${staging:?}"; die "could not copy Blitz.app into $install_dir."; }
+    if [ -e "$dest" ]; then
+        mv "$dest" "$old" || { rm -rf "${staging:?}"; die "could not move the existing $dest aside. Nothing was changed."; }
+    fi
+    if ! mv "$staging" "$dest"; then
+        [ -e "$old" ] && mv "$old" "$dest"
+        rm -rf "${staging:?}"
+        die "could not move Blitz.app into place; the previous app was restored."
+    fi
+    if [ -e "$old" ]; then
+        rm -rf "${old:?}" 2>/dev/null || warn "could not delete the previous app at $old; remove it yourself."
+    fi
+
+    # curl does not set com.apple.quarantine, so Gatekeeper does not check
+    # this ad-hoc signed app. Remove the flag if something else added it.
+    if grep -q 'com.apple.quarantine' <<< "$(xattr -r "$dest" 2>/dev/null)"; then
+        xattr -dr com.apple.quarantine "$dest"
+        info "Removed the com.apple.quarantine flag from $dest."
+    fi
+    if [ "$upgrade" = 1 ]; then
+        info "Upgraded to Blitz $new_version."
+    else
+        info "Installed Blitz $new_version."
+    fi
+
+    # ---------------------------------------------------------- setup
+    local setup_ok=1
+    local setup="${BLITZ_SETUP_SCRIPT:-$dest/Contents/Resources/pkg-scripts/postinstall}"
+    local setup_cmd="bash \"$dest/Contents/Resources/pkg-scripts/postinstall\" --no-launch"
+    if [ "$opt_skip_setup" = 1 ]; then
+        setup_ok=2
+    else
+        step "Setting up simulator tools in $BLITZ_DATA (Node.js, iphone-mcp, Python + fb-idb, idb companion)"
+        info "This downloads about 150 MB the first time and can take a few minutes."
+        if ! env BLITZ_SETUP_NO_LAUNCH=1 bash "$setup" --no-launch < /dev/null; then
+            setup_ok=0
+        fi
+    fi
+
+    # ---------------------------------------------------------- summary
+    echo
+    step "Done"
+    info "Blitz $new_version: $dest"
+    case "$setup_ok" in
+        1) info "Simulator tools: $BLITZ_DATA" ;;
+        2) info "Setup skipped. Run it later with: $setup_cmd" ;;
+        0)
+            warn "Blitz is installed, but the setup script did not finish. Simulator taps and swipes need it."
+            info "Details: /tmp/blitz_install.log. Run it again with: $setup_cmd" ;;
+    esac
+    echo
+    if [ "$dest" = "/Applications/Blitz.app" ]; then
+        info "Open it:      open -a Blitz"
+    else
+        info "Open it:      open \"$dest\""
+    fi
+    info "First launch: the app is ad-hoc signed and not notarized. Installed this way it opens"
+    info "              without a Gatekeeper prompt. macOS asks for Screen Recording permission,"
+    info "              which Blitz needs to show the simulator; updates may ask again."
+    info "Uninstall:    curl -fsSL $INSTALL_URL | bash -s -- --uninstall"
+    if [ "$opt_open" = 1 ]; then
+        open "$dest"
+    fi
+    if [ "$setup_ok" = 0 ]; then
+        exit 1
+    fi
+}
+
+main "$@"

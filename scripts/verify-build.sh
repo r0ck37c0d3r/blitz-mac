@@ -39,23 +39,17 @@ cat "$LOCAL_CHECKSUMS"
 
 if [ -n "$TAG" ]; then
     echo ""
-    echo "==> Downloading release checksums for $TAG..."
-    RELEASE_CHECKSUMS="$VERIFY_DIR/release-checksums.txt"
-
-    if command -v gh &>/dev/null; then
-        gh release download "$TAG" --pattern "SHA256SUMS.txt" --dir "$VERIFY_DIR" 2>/dev/null && \
-            mv "$VERIFY_DIR/SHA256SUMS.txt" "$RELEASE_CHECKSUMS" || true
-    fi
-
-    if [ -f "$RELEASE_CHECKSUMS" ]; then
-        echo "==> Release checksums:"
-        cat "$RELEASE_CHECKSUMS"
+    echo "==> Downloading the $TAG release for this Mac..."
+    if [ "$(uname -m)" = "arm64" ]; then ASSET="Blitz.app.zip"; else ASSET="Blitz-x86_64.app.zip"; fi
+    BASE="https://github.com/r0ck37c0d3r/blitz-mac/releases/download/$TAG"
+    if curl -fsSL "$BASE/$ASSET" -o "$VERIFY_DIR/$ASSET" && curl -fsSL "$BASE/SHA256SUMS.txt" -o "$VERIFY_DIR/SHA256SUMS.txt"; then
+        (cd "$VERIFY_DIR" && shasum -a 256 -c SHA256SUMS.txt --ignore-missing)
+        ditto -x -k "$VERIFY_DIR/$ASSET" "$VERIFY_DIR/release"
 
         echo ""
         echo "==> Comparing main executable..."
-        LOCAL_EXEC=$(grep "Contents/MacOS/Blitz" "$LOCAL_CHECKSUMS" | awk '{print $1}')
-        RELEASE_EXEC=$(grep "Contents/MacOS/Blitz" "$RELEASE_CHECKSUMS" | awk '{print $1}')
-
+        LOCAL_EXEC=$(shasum -a 256 .build/Blitz.app/Contents/MacOS/Blitz | awk '{print $1}')
+        RELEASE_EXEC=$(shasum -a 256 "$VERIFY_DIR/release/Blitz.app/Contents/MacOS/Blitz" | awk '{print $1}')
         if [ "$LOCAL_EXEC" = "$RELEASE_EXEC" ]; then
             echo "MATCH: Main executable checksum matches release."
         else
@@ -63,13 +57,12 @@ if [ -n "$TAG" ]; then
             echo "  Local:   $LOCAL_EXEC"
             echo "  Release: $RELEASE_EXEC"
             echo ""
-            echo "This is expected if the release was signed with a Developer ID"
-            echo "certificate (code signing modifies the binary). The CI build"
-            echo "uses ad-hoc signing, same as this local build."
+            echo "Expected unless this checkout is the tagged commit and the Xcode version"
+            echo "matches the release runner's (see the workflow log); Swift also embeds"
+            echo "some source paths, which differ between checkouts."
         fi
     else
-        echo "Could not download release checksums."
-        echo "You can manually compare against the SHA256SUMS.txt from the GitHub release."
+        echo "Could not download $ASSET or SHA256SUMS.txt for $TAG."
     fi
 fi
 
@@ -77,7 +70,7 @@ echo ""
 echo "==> Checksums saved to: $LOCAL_CHECKSUMS"
 echo ""
 echo "To compare manually against a downloaded Blitz.app.zip:"
-echo "  unzip Blitz.app.zip -d /tmp/blitz-release"
+echo "  ditto -x -k Blitz.app.zip /tmp/blitz-release"
 echo "  shasum -a 256 /tmp/blitz-release/Blitz.app/Contents/MacOS/Blitz"
 echo "  # Compare against the checksum above"
 

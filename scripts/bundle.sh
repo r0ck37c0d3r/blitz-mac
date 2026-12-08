@@ -55,6 +55,10 @@ VERSION=$(node -e "const p=JSON.parse(require('fs').readFileSync('$ROOT_DIR/pack
   || grep '"version"' "$ROOT_DIR/package.json" | head -1 | sed 's/.*: *"\(.*\)".*/\1/')
 echo "Building $APP_NAME.app ($BUNDLE_ID) v$VERSION ($CONFIG)..."
 
+# Repository this build comes from, written to Info.plist as BlitzSourceRepository.
+# install.sh upgrades /Applications/Blitz.app in place only when this key matches.
+SOURCE_REPOSITORY="r0ck37c0d3r/blitz-mac"
+
 # Build
 swift build -c "$CONFIG" --product Blitz
 swift build -c "$CONFIG" --product blitz-macos-mcp
@@ -154,6 +158,8 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST
     <string>$VERSION</string>
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
+    <key>BlitzSourceRepository</key>
+    <string>$SOURCE_REPOSITORY</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
