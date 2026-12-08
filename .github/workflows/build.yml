@@ -1,7 +1,7 @@
 name: Build & Verify
 
-# Builds ad-hoc signed release bundles for both architectures on pushes to
-# master and on pull requests. Needs no secrets. Releases are published by
+# Runs the tests and builds an ad-hoc signed release bundle (Apple silicon) on pushes to master
+# and on pull requests. Needs no secrets. Releases are published by
 # release.yml when a v* tag is pushed.
 
 on:
@@ -19,17 +19,7 @@ concurrency:
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-            asset: Blitz.app.zip
-          - runner: macos-26-intel
-            arch: x86_64
-            asset: Blitz-x86_64.app.zip
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -41,27 +31,26 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Run tests
+        run: swift test
+
       - name: Bundle .app (release, ad-hoc signed)
         env:
           APPLE_SIGNING_IDENTITY: ""
         run: bash scripts/bundle.sh release
 
       - name: Check bundle
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: bash scripts/check-release-bundle.sh .build/Blitz.app "$ARCH"
+        run: bash scripts/check-release-bundle.sh .build/Blitz.app
 
       - name: Zip
-        env:
-          ASSET: ${{ matrix.asset }}
         run: |
           mkdir -p dist
-          ditto -c -k --sequesterRsrc --keepParent .build/Blitz.app "dist/$ASSET"
-          (cd dist && shasum -a 256 "$ASSET")
+          ditto -c -k --sequesterRsrc --keepParent .build/Blitz.app dist/Blitz.app.zip
+          (cd dist && shasum -a 256 Blitz.app.zip)
 
       - name: Upload build artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ matrix.asset }}
-          path: dist/${{ matrix.asset }}
+          name: Blitz.app.zip
+          path: dist/Blitz.app.zip
           retention-days: 14

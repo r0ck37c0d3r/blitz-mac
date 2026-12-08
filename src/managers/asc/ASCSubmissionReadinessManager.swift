@@ -130,7 +130,17 @@ extension ASCManager {
             let iphoneCount = validCount(for: iphoneScreenshots)
             let ipadCount = validCount(for: ipadScreenshots)
             fields.append(readinessField(label: "iPhone Screenshots", value: iphoneCount > 0 ? "\(iphoneCount) screenshot(s)" : nil))
-            fields.append(readinessField(label: "iPad Screenshots", value: ipadCount > 0 ? "\(ipadCount) screenshot(s)" : nil))
+            let hasIPadScreenshotSets = screenshotSetsByLocale.values.joined().contains {
+                $0.attributes.screenshotDisplayType.hasPrefix("APP_IPAD")
+            }
+            fields.append(readinessField(
+                label: "iPad Screenshots",
+                value: ipadCount > 0 ? "\(ipadCount) screenshot(s)" : nil,
+                required: Self.iPadScreenshotsRequired(
+                    projectSupportsIPad: projectSupportsIPad,
+                    hasIPadScreenshotSets: hasIPadScreenshotSets
+                )
+            ))
         }
 
         fields.append(contentsOf: [
@@ -170,15 +180,25 @@ extension ASCManager {
                     value: nil,
                     required: true,
                     actionUrl: iapUrl,
-                    hint: "\(readyCount) item(s) in Ready to Submit state (\(names)) must be attached to this version before submission. "
-                        + "Use the asc-iap-attach skill to attach them via the iris API (asc web session). "
-                        + "The public API does not support first-time IAP/subscription attachment - "
-                        + "run: asc web auth login, then POST to /iris/v1/subscriptionSubmissions or /iris/v1/inAppPurchaseSubmissions "
-                        + "with submitWithNextAppStoreVersion:true for each item."
+                    hint: Self.unattachedPurchasesHint(count: readyCount, names: names)
                 ))
             }
         }
 
         return SubmissionReadiness(fields: fields)
+    }
+
+    /// iPad screenshots are required when the project's app target lists iPad in
+    /// `TARGETED_DEVICE_FAMILY`. When the project does not say, iPad screenshot
+    /// sets already in App Store Connect make them required; otherwise optional.
+    nonisolated static func iPadScreenshotsRequired(projectSupportsIPad: Bool?, hasIPadScreenshotSets: Bool) -> Bool {
+        projectSupportsIPad ?? hasIPadScreenshotSets
+    }
+
+    nonisolated static func unattachedPurchasesHint(count: Int, names: String) -> String {
+        "\(count) item(s) in Ready to Submit state (\(names)) are not attached to this version; they must be attached before submission. "
+            + "Attach them with the asc-iap-attach skill. That skill needs Apple ID web session features, which the user turns on in Blitz: "
+            + "call asc_web_auth, which asks the user. If they decline, do not work around it. "
+            + "The alternative is attaching them on the version page in App Store Connect."
     }
 }

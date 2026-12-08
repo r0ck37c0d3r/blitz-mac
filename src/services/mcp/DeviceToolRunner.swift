@@ -69,11 +69,24 @@ struct LiveDeviceToolBackend: DeviceToolBackend {
     }
 }
 
-/// The device the tools act on: its udid, and its screen size in points when
-/// Blitz knows the model (used to place overlay gestures).
+/// The device the tools act on: its udid, its name in the simulator list, and
+/// its screen size in points when Blitz knows the exact model (used to place
+/// overlay gestures and as a fallback screen size).
 struct DeviceTarget: Sendable, Equatable {
     let udid: String
     let screenPoints: CGSize?
+    let name: String?
+
+    init(udid: String, screenPoints: CGSize?, name: String? = nil) {
+        self.udid = udid
+        self.screenPoints = screenPoints
+        self.name = name
+    }
+
+    /// One line naming the device, added to every device tool result.
+    var resultLine: String {
+        "Device: \(name ?? "simulator not in Blitz's list") (\(udid))"
+    }
 }
 
 /// Runs the MCP `device_*` tools and returns MCP tool results. Failures come back
@@ -103,6 +116,24 @@ struct DeviceToolRunner: Sendable {
     static let maxTypedCharacters = Int(DeviceBatchLimits.maxExpectedSeconds / IDBTextInput.secondsPerCharacter)
 
     func run(tool name: String, arguments: [String: Any], target: DeviceTarget) async -> [String: Any] {
+        Self.naming(target, in: await runTool(name, arguments: arguments, target: target))
+    }
+
+    /// Appends the device line to the result's first text item.
+    static func naming(_ target: DeviceTarget, in result: [String: Any]) -> [String: Any] {
+        var result = result
+        var content = result["content"] as? [[String: Any]] ?? []
+        if let index = content.firstIndex(where: { $0["type"] as? String == "text" }),
+           let text = content[index]["text"] as? String {
+            content[index]["text"] = text + "\n" + target.resultLine
+        } else {
+            content.insert(["type": "text", "text": target.resultLine], at: 0)
+        }
+        result["content"] = content
+        return result
+    }
+
+    private func runTool(_ name: String, arguments: [String: Any], target: DeviceTarget) async -> [String: Any] {
         do {
             switch name {
             case "device_describe_screen":
@@ -136,16 +167,20 @@ struct DeviceToolRunner: Sendable {
         let udid = target.udid
         switch step {
         case .tap(let tapTarget, let duration):
-            let (x, y, note) = try await resolve(tapTarget, target: target)
+            let (rawX, rawY, note) = try await resolve(tapTarget, target: target)
+            // idb takes whole points; report what is sent.
+            let (x, y) = (IDBClient.wholePoint(rawX), IDBClient.wholePoint(rawY))
             await recordGesture(.tap(
                 deviceId: udid, x: x, y: y, durationMs: duration.map { $0 * 1000 },
                 reference: target.screenPoints ?? CGSize(width: 0, height: 0)
             ))
             try await backend.tap(udid: udid, x: x, y: y, duration: duration)
             let verb = duration == nil ? "Tapped" : "Long-pressed"
-            return "\(verb) (\(AccessibilitySummary.format(x)), \(AccessibilitySummary.format(y)))\(note)"
+            return "\(verb) (\(Int(x)), \(Int(y)))\(note)"
 
-        case .swipe(let fromX, let fromY, let toX, let toY, let duration):
+        case .swipe(let rawFromX, let rawFromY, let rawToX, let rawToY, let duration):
+            let (fromX, fromY) = (IDBClient.wholePoint(rawFromX), IDBClient.wholePoint(rawFromY))
+            let (toX, toY) = (IDBClient.wholePoint(rawToX), IDBClient.wholePoint(rawToY))
             await recordGesture(.swipe(
                 deviceId: udid, fromX: fromX, fromY: fromY, toX: toX, toY: toY, durationMs: duration * 1000,
                 reference: target.screenPoints ?? CGSize(width: 0, height: 0)
@@ -171,7 +206,16 @@ struct DeviceToolRunner: Sendable {
             return "Launched \(bundleId)" + (pid.isEmpty ? "" : " (pid \(pid))")
 
         case .terminateApp(let bundleId):
-            try await backend.terminateApp(udid: udid, bundleId: bundleId)
+            do {
+                try await backend.terminateApp(udid: udid, bundleId: bundleId)
+            } catch where SimctlClient.isNothingToTerminate(error) {
+                // simctl gives the same answer for "not running" and "not installed".
+                if let apps = try? InstalledApp.parseList(try await backend.listApps(udid: udid)),
+                   !apps.contains(where: { $0.bundleId == bundleId }) {
+                    throw DeviceStep.ParseError(message: "\(bundleId) is not installed on this simulator. Call device_list_apps for the installed apps.")
+                }
+                return "\(bundleId) was not running"
+            }
             return "Terminated \(bundleId)"
 
         case .wait(let seconds):
@@ -182,7 +226,7 @@ struct DeviceToolRunner: Sendable {
 
     private func resolve(_ tapTarget: DeviceTapTarget, target: DeviceTarget) async throws -> (Double, Double, String) {
         if case .point(let x, let y) = tapTarget { return (x, y, "") }
-        let elements = try AccessibilityElement.parseList(try await backend.describeAll(udid: target.udid))
+        let elements = try AccessibilityElement.parseList(try await describeAll(udid: target.udid))
         let what: String
         switch tapTarget {
         case .label(let label): what = "label \"\(label)\""
@@ -205,8 +249,23 @@ struct DeviceToolRunner: Sendable {
 
     // MARK: - Describe
 
+    /// Seconds to wait before asking the accessibility service a second time.
+    static let describeRetryPause = 1.0
+
+    /// `describeAll`, asked a second time after a short pause when it fails: the
+    /// simulator's accessibility service sometimes answers late ("did not answer
+    /// within 5.0s"). A command Blitz stopped at its own timeout is not repeated.
+    private func describeAll(udid: String) async throws -> String {
+        do {
+            return try await backend.describeAll(udid: udid)
+        } catch where !(error is ProcessRunner.TimeoutError) {
+            try await sleep(Self.describeRetryPause)
+            return try await backend.describeAll(udid: udid)
+        }
+    }
+
     private func describe(target: DeviceTarget, arguments: [String: Any]) async throws -> String {
-        let elements = try AccessibilityElement.parseList(try await backend.describeAll(udid: target.udid))
+        let elements = try AccessibilityElement.parseList(try await describeAll(udid: target.udid))
         return AccessibilitySummary.render(
             elements,
             fallbackScreen: target.screenPoints,
@@ -270,36 +329,62 @@ struct DeviceToolRunner: Sendable {
 
     // MARK: - Screenshot
 
-    /// Saves a PNG of the simulator screen and returns its path plus a copy
+    /// Folder for device screenshots; files older than a day are removed when
+    /// the next screenshot is taken. The file stays after the call because its
+    /// path is the result agents pass on (App Store and review screenshots).
+    static let screenshotFolderName = "blitz-device-screenshots"
+    static let screenshotMaxAge: TimeInterval = 24 * 60 * 60
+
+    /// Saves a PNG of the simulator screen and returns its path plus the image:
     /// scaled to one pixel per point when the screen size in points is known
-    /// (to a third of the pixels otherwise), small enough for an agent to view.
+    /// (the accessibility tree's `Application` frame, else an exactly known
+    /// model), otherwise at full size with a note that pixels are not points.
     private func screenshot(target: DeviceTarget) async throws -> [String: Any] {
+        let folder = screenshotDirectory.appendingPathComponent(Self.screenshotFolderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        Self.removeOldScreenshots(in: folder, now: now())
         let stamp = Int(now().timeIntervalSince1970 * 1000)
-        let path = screenshotDirectory.appendingPathComponent("blitz-device-screenshot-\(stamp).png").path
+        let path = folder.appendingPathComponent("screenshot-\(stamp).png").path
         try await backend.screenshot(udid: target.udid, to: path)
-        guard let scaled = Self.scaledScreenshot(atPath: path, screenPoints: target.screenPoints) else {
-            return ["content": [["type": "text", "text": path]]]
+
+        let treeSize = (try? await backend.describeAll(udid: target.udid))
+            .flatMap { try? AccessibilityElement.parseList($0) }
+            .flatMap { AccessibilitySummary.applicationFrameSize(of: $0) }
+        let points = treeSize ?? target.screenPoints
+        guard let image = Self.scaledScreenshot(atPath: path, screenPoints: points) else {
+            return ["content": [["type": "text", "text": "\(path)\nThe image could not be read; open the file instead."]]]
         }
-        let size = "\(scaled.width)x\(scaled.height) pixels"
-        let note = scaled.onePixelPerPoint
+        let size = "\(image.width)x\(image.height) pixels"
+        let note = image.onePixelPerPoint
             ? "Image: \(size), one pixel per iOS point; a pixel position is the point device_tap takes."
-            : "Image: \(size), a third of the screenshot's pixels; the simulator's size in points is unknown, so use device_describe_screen for coordinates."
+            : "Image: \(size), full resolution. The screen size in points is unknown, so pixel positions are not tap points; use device_describe_screen for coordinates."
         return ["content": [
             ["type": "text", "text": "\(path)\n\(note)"],
-            ["type": "image", "data": scaled.png.base64EncodedString(), "mimeType": "image/png"],
+            ["type": "image", "data": image.png.base64EncodedString(), "mimeType": "image/png"],
         ]]
+    }
+
+    /// Deletes screenshots in `folder` (only this tool's `screenshot-*.png`) older than `screenshotMaxAge`.
+    static func removeOldScreenshots(in folder: URL, now: Date) {
+        let fileManager = FileManager.default
+        guard let files = try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        for file in files where file.lastPathComponent.hasPrefix("screenshot-") && file.pathExtension == "png" {
+            guard let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(modified) > screenshotMaxAge else { continue }
+            try? fileManager.removeItem(at: file)
+        }
     }
 
     /// Long side, in pixels, of the copy of a screenshot `pixelSize` big that
     /// gives one pixel per point on a screen `screenPoints` big (either
-    /// orientation), or a third of the pixels when the point size is unknown.
+    /// orientation), or the full size when the point size is unknown.
     static func scaledLongSide(pixelSize: CGSize, screenPoints: CGSize?) -> (pixels: Int, onePixelPerPoint: Bool) {
         let pixelLong = max(pixelSize.width, pixelSize.height)
         if let screenPoints, screenPoints.width > 0, screenPoints.height > 0 {
             let pointLong = max(screenPoints.width, screenPoints.height)
             return (max(Int(min(pointLong, pixelLong).rounded()), 1), true)
         }
-        return (max(Int((pixelLong / 3).rounded()), 1), false)
+        return (max(Int(pixelLong.rounded()), 1), false)
     }
 
     static func scaledScreenshot(atPath path: String, screenPoints: CGSize?) -> (png: Data, width: Int, height: Int, onePixelPerPoint: Bool)? {

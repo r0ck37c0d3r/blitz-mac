@@ -42,13 +42,14 @@ actor IDBClient {
     /// Seconds a one-shot idb command (describe-all) may take before it is stopped.
     static let directTimeout: TimeInterval = 25
 
-    /// Return a running shell for the given UDID, starting one if needed
-    private func ensureShell(udid: String) throws -> IDBShellSession {
-        if let shell = shells[udid], shell.isRunning {
-            return shell
+    /// Return a running shell for the given UDID, starting one if needed.
+    /// `reused` is true when the shell was started for an earlier command.
+    private func ensureShell(udid: String) throws -> (session: IDBShellSession, reused: Bool) {
+        if let shell = shells[udid], shell.isUsable {
+            return (shell, true)
         }
-        // Forget shells that have exited (timed out, simulator shut down).
-        shells = shells.filter { $0.value.isRunning }
+        // Forget shells that have exited or were poisoned by a timeout.
+        shells = shells.filter { $0.value.isUsable }
 
         var args: [String] = []
         if let companionPath = Self.companionPath {
@@ -58,14 +59,36 @@ actor IDBClient {
 
         let session = try IDBShellSession(executable: Self.idbPath, arguments: args)
         shells[udid] = session
-        return session
+        return (session, false)
     }
 
     /// Send a command through the persistent shell and wait for idb's answer.
     /// Throws if idb reports failure, the shell exits, or no answer arrives in time.
+    /// A reused shell that turns out to be dead (the simulator rebooted since it
+    /// started) is replaced and the command sent once more; a fresh shell's
+    /// failure is reported as is.
     private func runInShell(udid: String, command: String, extraTimeout: Double = 0) async throws {
-        let session = try ensureShell(udid: udid)
-        try await session.send(command, timeout: Self.baseTimeout + extraTimeout)
+        let timeout = Self.baseTimeout + extraTimeout
+        let (session, reused) = try ensureShell(udid: udid)
+        do {
+            try await session.send(command, timeout: timeout)
+        } catch {
+            guard Self.shouldRetryOnFreshShell(after: error, sessionWasReused: reused) else { throw error }
+            if shells[udid] === session { shells[udid] = nil }
+            let (fresh, _) = try ensureShell(udid: udid)
+            try await fresh.send(command, timeout: timeout)
+        }
+    }
+
+    /// Whether a shell command that failed with `error` should be sent again on a
+    /// new shell: only when the shell was reused and had exited or been poisoned
+    /// (never after idb answered with a failure or the command timed out).
+    static func shouldRetryOnFreshShell(after error: Error, sessionWasReused: Bool) -> Bool {
+        guard sessionWasReused, let failure = error as? IDBShellSession.Failure else { return false }
+        switch failure {
+        case .shellExited, .unusable, .writeFailed: return true
+        case .commandFailed, .timedOut: return false
+        }
     }
 
     /// Run a direct idb command (not through shell) and return output
@@ -80,9 +103,18 @@ actor IDBClient {
 
     // MARK: - Device Actions (via persistent shell for speed)
 
-    /// Tap at coordinates
+    /// idb's shell takes whole points: the nearest one (not truncated).
+    static func wholePoint(_ value: Double) -> Double {
+        value.rounded()
+    }
+
+    private static func arg(_ value: Double) -> String {
+        String(Int(wholePoint(value)))
+    }
+
+    /// Tap at coordinates (rounded to whole points)
     func tap(udid: String, x: Double, y: Double, duration: Double? = nil) async throws {
-        var cmd = "ui tap \(Int(x)) \(Int(y))"
+        var cmd = "ui tap \(Self.arg(x)) \(Self.arg(y))"
         if let duration {
             cmd += " --duration \(duration)"
         }
@@ -92,7 +124,7 @@ actor IDBClient {
 
     /// Swipe between points
     func swipe(udid: String, fromX: Double, fromY: Double, toX: Double, toY: Double, duration: Double? = nil, delta: Int? = nil) async throws {
-        var cmd = "ui swipe \(Int(fromX)) \(Int(fromY)) \(Int(toX)) \(Int(toY))"
+        var cmd = "ui swipe \(Self.arg(fromX)) \(Self.arg(fromY)) \(Self.arg(toX)) \(Self.arg(toY))"
         if let duration {
             cmd += " --duration \(duration)"
         }

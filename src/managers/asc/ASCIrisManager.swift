@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Security
 
@@ -107,7 +108,12 @@ extension ASCManager {
             applyIrisProjection(projection, focusVersionString: focusVersionString)
         } catch let error as IrisError {
             irisLog("ASCManager.fetchRejectionFeedback: IrisError: \(error)")
-            if case .sessionExpired = error {
+            if case .notAllowed = error {
+                // Turned off while the fetch ran; nothing was sent. No banner.
+                irisSession = nil
+                self.irisService = nil
+                irisSessionState = .noSession
+            } else if case .sessionExpired = error {
                 irisSessionState = .expired
                 irisSession = nil
                 self.irisService = nil
@@ -160,6 +166,15 @@ extension ASCManager {
 
     func loadIrisSession() {
         irisLog("ASCManager.loadIrisSession: starting")
+        guard AppleWebSessionConsent.shared.isAllowed else {
+            // Not allowed: leave the Keychain alone (Allow reuses it), remove the agent file.
+            irisLog("ASCManager.loadIrisSession: Apple ID web session features are off")
+            ASCAuthBridge().removeWebSession()
+            irisSessionState = .noSession
+            irisSession = nil
+            irisService = nil
+            return
+        }
         guard let loaded = IrisSession.load() else {
             irisLog("ASCManager.loadIrisSession: no session file found")
             irisSessionState = .noSession
@@ -180,23 +195,104 @@ extension ASCManager {
         irisLog("ASCManager.loadIrisSession: session valid, irisService created")
     }
 
-    func requestWebAuthForMCP() async -> IrisSession? {
-        pendingWebAuthContinuation?.resume(returning: nil)
+    /// A session Blitz may reuse without a sign-in: consent on, not marked expired,
+    /// and one in memory or in the Keychain.
+    private var hasReusableIrisSession: Bool {
+        guard AppleWebSessionConsent.shared.isAllowed, irisSessionState != .expired else { return false }
+        return irisSession != nil || IrisSession.load() != nil
+    }
+
+    /// For `app_get_state`: whether Apple ID web session features are on and a
+    /// session is stored. No cookie data, no email.
+    var appleWebSessionStatus: [String: Any] {
+        let allowed = AppleWebSessionConsent.shared.isAllowed
+        return [
+            "allowed": allowed,
+            "signedIn": hasReusableIrisSession,
+            "note": allowed
+                ? "Skills that use the Apple ID web session may run. Call asc_web_auth to get or renew the session."
+                : "Off. Call asc_web_auth to ask the user; if they decline, tell them and stop."
+        ]
+    }
+
+    /// Opens the Apple ID sheet, on the consent notice when the user has not allowed
+    /// Apple ID web session features. `forceSignIn` goes to the sign-in page after
+    /// Allow even when a session is stored (the session is known to be expired).
+    func presentAppleIDSignIn(forceSignIn: Bool) {
+        appleIDLoginShowsNotice = !AppleWebSessionConsent.shared.isAllowed
+        appleIDLoginForceSignIn = forceSignIn
         irisFeedbackError = nil
         showAppleIDLogin = true
+    }
+
+    /// `asc_web_auth`. With consent on and a stored session (and no `forceLogin`),
+    /// returns at once; otherwise shows the sheet and waits for the user.
+    func requestWebAuthForMCP(forceLogin: Bool) async -> AppleWebAuthResult {
+        let plan = AppleWebAuthPlan.plan(
+            consentAllowed: AppleWebSessionConsent.shared.isAllowed,
+            hasStoredSession: hasReusableIrisSession,
+            forceLogin: forceLogin
+        )
+        if plan == .reuseStoredSession {
+            if irisSession == nil { loadIrisSession() }
+            if irisSessionState == .valid, let session = irisSession {
+                Self.syncWebSessionFileFromKeychain()
+                return .signedIn(email: session.email, reused: true)
+            }
+        }
+
+        pendingWebAuthContinuation?.resume(returning: .cancelled)
+        pendingWebAuthContinuation = nil
+        NSApp.activate(ignoringOtherApps: true)
+        presentAppleIDSignIn(forceSignIn: forceLogin)
         return await withCheckedContinuation { continuation in
             pendingWebAuthContinuation = continuation
         }
     }
 
+    /// Allow on the consent notice. Turns the setting on; returns true when a stored
+    /// session was reused (the sheet closes), false when the sign-in page should show.
+    func allowWebSessionFromNotice() -> Bool {
+        SettingsService.shared.setAppleWebSessionAllowed(true)
+        appleIDLoginShowsNotice = false
+        guard !appleIDLoginForceSignIn else { return false }
+        loadIrisSession()
+        guard irisSessionState == .valid, let session = irisSession else { return false }
+        finishWebAuth(.signedIn(email: session.email, reused: true))
+        showAppleIDLogin = false
+        if app != nil {
+            Task { await fetchRejectionFeedback(force: true) }
+        }
+        return true
+    }
+
+    /// Not Now on the consent notice: nothing is stored; the notice shows again next time.
+    func declineWebSessionNotice() {
+        finishWebAuth(.declined)
+        appleIDLoginShowsNotice = false
+        showAppleIDLogin = false
+    }
+
     func cancelPendingWebAuth() {
         showAppleIDLogin = false
-        pendingWebAuthContinuation?.resume(returning: nil)
+        appleIDLoginShowsNotice = false
+        finishWebAuth(.cancelled)
+    }
+
+    private func finishWebAuth(_ result: AppleWebAuthResult) {
+        guard let continuation = pendingWebAuthContinuation else { return }
         pendingWebAuthContinuation = nil
+        continuation.resume(returning: result)
     }
 
     func setIrisSession(_ session: IrisSession) {
         irisLog("ASCManager.setIrisSession: \(session.cookies.count) cookies")
+        guard AppleWebSessionConsent.shared.isAllowed else {
+            irisLog("ASCManager.setIrisSession: Apple ID web session features are off; discarding")
+            showAppleIDLogin = false
+            finishWebAuth(.declined)
+            return
+        }
         do {
             try session.save()
             irisLog("ASCManager.setIrisSession: saved to native keychain")
@@ -204,8 +300,7 @@ extension ASCManager {
             irisLog("ASCManager.setIrisSession: save FAILED: \(error)")
             irisFeedbackError = "Failed to save session: \(error.localizedDescription)"
             showAppleIDLogin = false
-            pendingWebAuthContinuation?.resume(returning: nil)
-            pendingWebAuthContinuation = nil
+            finishWebAuth(.failed(irisFeedbackError ?? "Failed to save session."))
             return
         }
 
@@ -217,10 +312,7 @@ extension ASCManager {
         } catch {
             irisLog("ASCManager.setIrisSession: asc-web-session save FAILED: \(error)")
             irisFeedbackError = "Failed to save ASC web session: \(error.localizedDescription)"
-            if let continuation = pendingWebAuthContinuation {
-                pendingWebAuthContinuation = nil
-                continuation.resume(returning: nil)
-            }
+            finishWebAuth(.failed(irisFeedbackError ?? "Failed to save ASC web session."))
         }
 
         irisSession = session
@@ -230,20 +322,21 @@ extension ASCManager {
         showAppleIDLogin = false
 
         // Notify MCP tool if it triggered this login
-        if let continuation = pendingWebAuthContinuation {
-            pendingWebAuthContinuation = nil
-            continuation.resume(returning: session)
-        }
+        finishWebAuth(.signedIn(email: session.email, reused: false))
     }
 
+    /// Sign out: deletes both Keychain items (`dev.blitz.iris-session`,
+    /// `asc-web-session`), `~/.blitz/asc-agent/web-session.json` and the in-memory
+    /// session. Used by Sign Out and by turning the setting off.
     func clearIrisSession() {
         irisLog("ASCManager.clearIrisSession")
-        let currentSession = irisSession
         IrisSession.delete()
-        Self.deleteWebSessionFromKeychain(email: currentSession?.email)
+        Self.deleteAllWebSessionData()
         irisSession = nil
         irisService = nil
         irisSessionState = .noSession
+        irisFeedbackError = nil
+        attachedSubmissionItemIDs = []
         resolutionCenterThreads = []
         if let appId = app?.id {
             let projection = IrisArchiveStore.loadProjection(appId: appId)

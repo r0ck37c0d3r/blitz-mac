@@ -8,17 +8,34 @@ private let logger = Logger(subsystem: "com.blitz.macos", category: "SimulatorSe
 actor SimulatorService {
     private let simctl = SimctlClient()
 
+    /// Bundle id of Xcode's Simulator app (Xcode 26 and earlier). Xcode 27 ships
+    /// no Simulator app; simulators run headless and `simctl`/idb still work.
+    static let simulatorAppBundleID = "com.apple.iphonesimulator"
+    /// Seconds `open` may take to start the Simulator app.
+    static let openTimeout: TimeInterval = 20
+
     /// List all available simulators
     func listDevices() async throws -> [SimctlClient.SimctlDevice] {
         try await simctl.listDevices()
     }
 
-    /// Boot a simulator, then opens Simulator.app to show its window
+    /// Boot a simulator and wait until simctl reports it booted, then show its
+    /// window in the Simulator app when this Xcode has one. Opening the window
+    /// is best effort: booting never depends on it.
     func boot(udid: String) async throws {
-        logger.info("Booting simulator \(udid)...")
+        try await bootAndWait(udid: udid)
+        // Open the Simulator app AFTER boot so it shows the correct device window
+        // (opening before boot makes it boot its last-used device).
+        await openSimulatorApp()
+    }
 
-        // Boot the specific device FIRST — before opening Simulator.app,
-        // otherwise Simulator.app auto-boots its last-used device.
+    /// Same as `boot`; the Simulator app is opened in the background either way.
+    func bootInBackground(udid: String) async throws {
+        try await boot(udid: udid)
+    }
+
+    private func bootAndWait(udid: String) async throws {
+        logger.info("Booting simulator \(udid)...")
         do {
             try await simctl.boot(udid: udid)
         } catch {
@@ -31,49 +48,14 @@ actor SimulatorService {
             }
         }
 
-        // Wait for boot to complete — poll until state is Booted
-        logger.info("Waiting for simulator to finish booting...")
         for i in 1...15 {
             let devices = try await simctl.listDevices()
             if let device = devices.first(where: { $0.udid == udid }), device.isBooted {
                 logger.info("Simulator booted after \(i)s")
-                break
+                return
             }
             try await Task.sleep(for: .seconds(1))
         }
-
-        // Open Simulator.app AFTER boot so it shows the correct device window
-        // (opening before boot causes it to auto-boot its last-used device)
-        try await openSimulatorApp()
-    }
-
-    /// Boot a simulator without bringing Simulator.app to the foreground.
-    func bootInBackground(udid: String) async throws {
-        logger.info("Booting simulator \(udid) in background...")
-
-        do {
-            try await simctl.boot(udid: udid)
-        } catch {
-            if let processError = error as? ProcessRunner.ProcessError,
-               processError.stderr.contains("current state: Booted") {
-                logger.info("Simulator already booted")
-            } else {
-                throw error
-            }
-        }
-
-        // Wait for boot
-        for i in 1...15 {
-            let devices = try await simctl.listDevices()
-            if let device = devices.first(where: { $0.udid == udid }), device.isBooted {
-                logger.info("Simulator booted after \(i)s")
-                break
-            }
-            try await Task.sleep(for: .seconds(1))
-        }
-
-        // Open Simulator.app
-        try await openSimulatorApp()
     }
 
     /// Shutdown a simulator
@@ -96,39 +78,37 @@ actor SimulatorService {
         try await simctl.screenshot(udid: udid, path: path)
     }
 
-    /// Open the Simulator.app (-g flag opens in background)
-    func openSimulatorApp() async throws {
-        _ = try await ProcessRunner.run("open", arguments: ["-g", "-a", "Simulator"])
-        try await Task.sleep(for: .milliseconds(500))
+    /// Open the Simulator app in the background (`open -g`). Returns false, without
+    /// throwing, when this Xcode has no Simulator app or it does not open.
+    @discardableResult
+    func openSimulatorApp() async -> Bool {
+        guard let app = await Self.simulatorAppURL() else {
+            logger.info("No Simulator app in this Xcode; the simulator runs without a window")
+            return false
+        }
+        do {
+            _ = try await ProcessRunner.run("open", arguments: ["-g", app.path], timeout: Self.openTimeout)
+            try? await Task.sleep(for: .milliseconds(500))
+            return true
+        } catch {
+            logger.warning("Could not open \(app.path): \(error.localizedDescription)")
+            return false
+        }
     }
 
-    /// Move Simulator.app's window to the same position as Blitz's window
-    /// using the Accessibility API, so it's completely hidden behind Blitz.
-    private static func moveSimulatorWindowBehind(blitzFrame: NSRect) {
-        guard let simApp = NSRunningApplication.runningApplications(
-            withBundleIdentifier: "com.apple.iphonesimulator"
-        ).first else { return }
-
-        let appRef = AXUIElementCreateApplication(simApp.processIdentifier)
-
-        var windowsRef: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(appRef, kAXWindowsAttribute as CFString, &windowsRef) == .success,
-              let windows = windowsRef as? [AXUIElement],
-              let simWindow = windows.first else { return }
-
-        // Accessibility uses top-left origin; NSRect uses bottom-left
-        let screenHeight = NSScreen.main?.frame.height ?? 0
-        var position = CGPoint(
-            x: blitzFrame.origin.x,
-            y: screenHeight - blitzFrame.origin.y - blitzFrame.height
-        )
-        if let posValue = AXValueCreate(.cgPoint, &position) {
-            AXUIElementSetAttributeValue(simWindow, kAXPositionAttribute as CFString, posValue)
+    /// The Simulator app: `<xcode-select -p>/Applications/Simulator.app`, else
+    /// wherever Launch Services has the bundle id. Nil on Xcode 27, which has none.
+    static func simulatorAppURL() async -> URL? {
+        let fileManager = FileManager.default
+        if let developer = try? await ProcessRunner.run("xcode-select", arguments: ["-p"], timeout: 10) {
+            let path = developer.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidate = URL(fileURLWithPath: path).appendingPathComponent("Applications/Simulator.app")
+            if !path.isEmpty, fileManager.fileExists(atPath: candidate.path) { return candidate }
         }
-
-        var size = CGSize(width: blitzFrame.width, height: blitzFrame.height)
-        if let sizeValue = AXValueCreate(.cgSize, &size) {
-            AXUIElementSetAttributeValue(simWindow, kAXSizeAttribute as CFString, sizeValue)
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: simulatorAppBundleID),
+           fileManager.fileExists(atPath: url.path) {
+            return url
         }
+        return nil
     }
 }

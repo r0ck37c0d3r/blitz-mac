@@ -33,18 +33,56 @@ extension ASCManager {
     func fetchApp(bundleId: String, exactName: String? = nil) async -> Bool {
         guard let service else { return false }
         isLoadingApp = true
+        defer { isLoadingApp = false }
         do {
             let fetched = try await service.fetchApp(bundleId: bundleId, exactName: exactName)
             app = fetched
             credentialsError = nil
-            isLoadingApp = false
+            appLookupError = nil
             return true
         } catch {
-            app = nil
-            credentialsError = error.localizedDescription
-            isLoadingApp = false
+            switch ASCAppLookupError.classify(error, bundleId: bundleId) {
+            case .cancelled:
+                break
+            case .notFound:
+                // Apple answered and has no app with this bundle ID: the bundle-ID
+                // selector is the right next step.
+                app = nil
+                appLookupError = nil
+                credentialsError = error.localizedDescription
+            case .failed(let failure):
+                // Apple did not answer the question. Keep an app already loaded for
+                // this bundle ID and report the real cause instead of "not found".
+                if app?.bundleId != bundleId.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    app = nil
+                }
+                appLookupError = failure
+                if failure.isAuthFailure {
+                    credentialsError = failure.message
+                }
+            }
             return false
         }
+    }
+
+    /// Reads iPad support from the active project's Xcode app target for the
+    /// iPad Screenshots readiness field.
+    func refreshProjectDeviceFamily() async {
+        guard let projectPath = appState?.activeProject?.path else {
+            projectSupportsIPad = nil
+            return
+        }
+        let bundleId = app?.bundleId
+        projectSupportsIPad = await Task.detached(priority: .utility) {
+            XcodeDeviceFamily.supportsIPad(projectPath: projectPath, bundleId: bundleId)
+        }.value
+    }
+
+    /// Re-runs an app lookup that failed for a reason other than "not found"
+    /// before a tab load, so Retry and tab switches recover once Apple answers.
+    private func retryFailedAppLookupIfNeeded() async {
+        guard app == nil, !isLoadingApp, let failure = appLookupError else { return }
+        await fetchApp(bundleId: failure.bundleId)
     }
 
     func fetchTabData(_ tab: AppTab) async {
@@ -60,6 +98,7 @@ extension ASCManager {
         cancelBackgroundHydration(for: tab)
         isLoadingTab[tab] = true
         tabError.removeValue(forKey: tab)
+        await retryFailedAppLookupIfNeeded()
 
         do {
             try await loadData(for: tab, service: service)
@@ -97,6 +136,7 @@ extension ASCManager {
         cancelBackgroundHydration(for: tab)
         isLoadingTab[tab] = true
         tabError.removeValue(forKey: tab)
+        await retryFailedAppLookupIfNeeded()
 
         do {
             try await loadData(for: tab, service: service)
@@ -337,12 +377,14 @@ extension ASCManager {
 
     private func loadData(for tab: AppTab, service: AppStoreConnectService) async throws {
         guard let appId = app?.id else {
+            if let appLookupError { throw appLookupError }
             throw ASCError.notFound("App - check your bundle ID in project settings")
         }
 
         switch tab {
         case .app:
             refreshAppIconStatusIfNeeded(for: loadedProjectId)
+            await refreshProjectDeviceFamily()
             startOverviewReadinessLoading(
                 Self.overviewLocalizationFieldLabels
                     .union(Self.overviewVersionFieldLabels)
@@ -558,5 +600,70 @@ extension ASCManager {
         default:
             break
         }
+    }
+}
+
+/// An app lookup that ended without Apple's answer to "which app has this bundle
+/// ID": server error, rate limit, network, timeout or rejected credentials.
+/// Only `ASCError.notFound` (a successful response with no match) means the app
+/// does not exist.
+struct ASCAppLookupError: LocalizedError, Equatable {
+    enum Outcome: Equatable {
+        case notFound
+        case failed(ASCAppLookupError)
+        case cancelled
+    }
+
+    let bundleId: String
+    let message: String
+    let statusCode: Int?
+    let isAuthFailure: Bool
+
+    var errorDescription: String? { message }
+
+    static func classify(_ error: Error, bundleId: String) -> Outcome {
+        let bundleId = bundleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        func failed(_ message: String, status: Int? = nil, auth: Bool = false) -> Outcome {
+            .failed(ASCAppLookupError(bundleId: bundleId, message: message, statusCode: status, isAuthFailure: auth))
+        }
+
+        if error is CancellationError { return .cancelled }
+
+        if let ascError = error as? ASCError {
+            switch ascError {
+            case .notFound:
+                return .notFound
+            case .invalidURL:
+                return failed("Could not look up the app in App Store Connect: \(ascError.localizedDescription).")
+            case .httpError(let status, _):
+                switch status {
+                case 401:
+                    return failed("App Store Connect rejected the API key (HTTP 401). Check your App Store Connect API key.", status: status, auth: true)
+                case 403 where ascError.isProgramLicenseAgreementRequired:
+                    return failed(ascError.programLicenseAgreementMessage, status: status, auth: true)
+                case 403:
+                    return failed("App Store Connect denied access (HTTP 403). Check that your API key has access to this app.", status: status, auth: true)
+                case 429:
+                    return failed("App Store Connect is limiting requests (HTTP 429). Try again in a few minutes.", status: status)
+                case 500...599:
+                    return failed("App Store Connect returned \(status). Try again later.", status: status)
+                default:
+                    return failed("Could not look up the app in App Store Connect: \(ascError.localizedDescription)", status: status)
+                }
+            }
+        }
+
+        if let urlError = error as? URLError {
+            switch urlError.code {
+            case .cancelled:
+                return .cancelled
+            case .timedOut:
+                return failed("App Store Connect did not respond in time. Try again.")
+            default:
+                return failed("Could not reach App Store Connect: \(urlError.localizedDescription)")
+            }
+        }
+
+        return failed("Could not look up the app in App Store Connect: \(error.localizedDescription)")
     }
 }

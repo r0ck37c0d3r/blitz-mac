@@ -1,10 +1,10 @@
 # fb-idb and its dependencies, pinned with SHA-256 hashes. Installed by
-# postinstall with `pip install --require-hashes --only-binary=:all:` into
-# ~/.blitz/python (python-build-standalone CPython 3.12, arm64 and x86_64).
-# Hashes cover the wheels for macOS on both architectures. To regenerate:
-# resolve fb-idb==<version> with `pip install --dry-run --report` for
-# macosx_11_0_arm64 and macosx_10_13_x86_64, then take each pinned wheel's
-# sha256 from https://pypi.org/pypi/<name>/<version>/json.
+# scripts/setup/setup.sh with `pip install --require-hashes --only-binary=:all:` into
+# ~/.blitz/python (python-build-standalone CPython 3.12, arm64).
+# Hashes cover the wheels pip may pick on macOS arm64 (arm64, universal2,
+# pure Python). To regenerate: resolve fb-idb==<version> with
+# `pip install --dry-run --report` for macosx_11_0_arm64, then take each
+# pinned wheel's sha256 from https://pypi.org/pypi/<name>/<version>/json.
 aiofiles==25.1.0 \
     --hash=sha256:abe311e527c862958650f9438e859c1fa7568a141b22abcd015e120e86a85695
 fb-idb==1.1.7 \
@@ -19,7 +19,6 @@ hyperframe==6.1.0 \
     --hash=sha256:b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5
 multidict==7.2.1 \
     --hash=sha256:cb43bb34346155d479acdc5423afccdff79ce1fc66adfcc9de995cbec8a13acf \
-    --hash=sha256:dbda2baafe08f8431fd3333be02c261023fd454607e3bde5e7dc00565f7bebcb \
     --hash=sha256:d37773029ba034a2cc970b6eeb67dad3bff9d894393c51f6bb1c6b4f563a032c \
     --hash=sha256:08ea94663d9e7c25d14d78222f7aee906c472d4837766bec62477c38f6e419dc
 protobuf==7.36.2 \

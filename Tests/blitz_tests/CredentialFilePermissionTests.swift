@@ -104,7 +104,8 @@ private let testCredentials = ASCCredentials(
     let home = try makeTempHome()
     defer { try? FileManager.default.removeItem(at: home) }
     let bridge = ASCAuthBridge(
-        blitzRoot: home.appendingPathComponent(".blitz", isDirectory: true)
+        blitzRoot: home.appendingPathComponent(".blitz", isDirectory: true),
+        webSessionConsent: AppleWebSessionConsent(allowed: true)
     )
 
     try bridge.syncWebSession(Data(#"{"version":1}"#.utf8))

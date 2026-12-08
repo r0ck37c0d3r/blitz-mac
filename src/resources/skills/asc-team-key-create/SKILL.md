@@ -5,6 +5,8 @@ description: Create a new App Store Connect Team API Key with Admin permissions,
 
 # asc team key create
 
+**Apple ID web session required.** This skill uses the user's Apple ID web session with Apple's internal App Store Connect endpoints, which are not part of the official API. It runs only when the user has turned on Apple ID web session features in Blitz: call the `asc_web_auth` MCP tool, which asks the user if needed. If it returns `success: false` with `declined: true`, tell the user and stop; never work around it.
+
 Use this skill to create a new App Store Connect API Key with Admin permissions via Apple's iris API, download the one-time .p8 private key, and save it to `~/.blitz`.
 
 ## When to use
@@ -15,7 +17,7 @@ Use this skill to create a new App Store Connect API Key with Admin permissions 
 
 ## Preconditions
 
-- Web session file available at `~/.blitz/asc-agent/web-session.json`. If no session exists or it has expired (401), call the `asc_web_auth` MCP tool first — this opens the Apple ID login window in Blitz and captures the session automatically.
+- Web session file available at `~/.blitz/asc-agent/web-session.json`. If no session exists, call the `asc_web_auth` MCP tool first; if it has expired (401), call it with `forceLogin: true`. It opens the Apple ID login window in Blitz when needed and captures the session automatically.
 - The authenticated Apple ID must have Account Holder or Admin role.
 
 ## Workflow
@@ -28,7 +30,7 @@ Before anything else, check if a web session file already exists:
 test -f ~/.blitz/asc-agent/web-session.json && echo "SESSION_EXISTS" || echo "NO_SESSION"
 ```
 
-- If `NO_SESSION`: call the `asc_web_auth` MCP tool first to open the Apple ID login window in Blitz. Wait for it to complete before proceeding.
+- If `NO_SESSION`: call the `asc_web_auth` MCP tool first. Wait for it to complete before proceeding. If it does not return `success: true`, tell the user and stop.
 - If `SESSION_EXISTS`: proceed to the next step.
 
 ### 2. Ask the user for a key name
@@ -42,6 +44,11 @@ Use the following self-contained script. Replace `KEY_NAME` with the user's chos
 ```bash
 python3 -c "
 import json, urllib.request, base64, os, sys, time
+# The Cookie header must not follow a redirect to another URL.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+_opener = urllib.request.build_opener(_NoRedirect)
 
 KEY_NAME = 'KEY_NAME_HERE'
 
@@ -87,12 +94,12 @@ req = urllib.request.Request(
     'https://appstoreconnect.apple.com/iris/v1/apiKeys',
     data=create_body, method='POST', headers=headers)
 try:
-    resp = urllib.request.urlopen(req)
+    resp = _opener.open(req)
     create_data = json.loads(resp.read().decode())
 except urllib.error.HTTPError as e:
     body = e.read().decode()
     if e.code == 401:
-        print('ERROR: Session expired. Call asc_web_auth MCP tool to re-authenticate.')
+        print('ERROR: Session expired. Call asc_web_auth MCP tool with forceLogin: true to re-authenticate.')
     elif e.code == 409:
         print(f'ERROR: A key with this name may already exist. Details: {body[:300]}')
     else:
@@ -115,7 +122,7 @@ req = urllib.request.Request(
     f'https://appstoreconnect.apple.com/iris/v1/apiKeys/{key_id}?fields%5BapiKeys%5D=privateKey',
     method='GET', headers=dl_headers)
 try:
-    resp = urllib.request.urlopen(req)
+    resp = _opener.open(req)
     dl_data = json.loads(resp.read().decode())
 except urllib.error.HTTPError as e:
     print(f'ERROR downloading key: HTTP {e.code} — {e.read().decode()[:300]}')
@@ -134,7 +141,7 @@ req = urllib.request.Request(
     f'https://appstoreconnect.apple.com/iris/v1/apiKeys/{key_id}?include=provider',
     method='GET', headers=dl_headers)
 try:
-    resp = urllib.request.urlopen(req)
+    resp = _opener.open(req)
     provider_data = json.loads(resp.read().decode())
     issuer_id = None
     for inc in provider_data.get('included', []):
@@ -189,7 +196,7 @@ After the script runs, report:
 ## Common Errors
 
 ### 401 Not Authorized
-The web session has expired or doesn't exist. Call the `asc_web_auth` MCP tool — this opens the Apple ID login window in Blitz and refreshes `~/.blitz/asc-agent/web-session.json` automatically. Then retry the key creation script.
+The web session has expired or doesn't exist. Call the `asc_web_auth` MCP tool (with `forceLogin: true` after a 401) — this opens the Apple ID login window in Blitz and refreshes `~/.blitz/asc-agent/web-session.json` automatically. Then retry the key creation script.
 
 ### 409 Conflict
 A key with the same name may already exist, or another conflict occurred. Try a different name.
@@ -203,7 +210,7 @@ The key's one-time download window has passed (`canDownload` flipped to `false`)
 - **NEVER print, log, or echo session cookies.** The python script handles cookies internally.
 - Use the self-contained python script above — do NOT extract cookies separately or pass them as shell variables.
 - After creation, confirm the .p8 file exists and report the path.
-- If iris API returns 401, tell the user to re-authenticate via Blitz or `asc web auth login`.
+- If iris API returns 401, call the `asc_web_auth` MCP tool with `forceLogin: true`, then retry.
 - The iris API is rate-limited; the script includes 350ms+ delays between requests.
 - The .p8 private key file is saved with `0600` permissions (owner read/write only).
 

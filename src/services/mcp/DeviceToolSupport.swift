@@ -288,11 +288,17 @@ struct AccessibilityElement: Equatable, Sendable {
 enum AccessibilitySummary {
     static let maxElements = 200
 
-    /// Screen size in points: the `Application` element's frame, else the extent of all elements.
-    static func screenSize(of elements: [AccessibilityElement], fallback: CGSize?) -> CGSize {
-        if let app = elements.first(where: { $0.type == "Application" }), app.frame.width > 0, app.frame.height > 0 {
-            return app.frame.size
+    /// The `Application` element's frame size: the screen in points, as iOS reports it.
+    static func applicationFrameSize(of elements: [AccessibilityElement]) -> CGSize? {
+        guard let app = elements.first(where: { $0.type == "Application" }), app.frame.width > 0, app.frame.height > 0 else {
+            return nil
         }
+        return app.frame.size
+    }
+
+    /// Screen size in points: the `Application` element's frame, else the fallback, else the extent of all elements.
+    static func screenSize(of elements: [AccessibilityElement], fallback: CGSize?) -> CGSize {
+        if let size = applicationFrameSize(of: elements) { return size }
         if let fallback { return fallback }
         let maxX = elements.map(\.frame.maxX).max() ?? 0
         let maxY = elements.map(\.frame.maxY).max() ?? 0

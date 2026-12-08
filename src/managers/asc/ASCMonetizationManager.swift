@@ -441,7 +441,9 @@ extension ASCManager {
             attachedSubmissionItemIDs = []
             return
         }
-        guard let cookieHeader = ascWebSessionCookieHeader() else {
+        // Without Apple ID web session consent this read is skipped quietly.
+        guard AppleWebSessionConsent.shared.isAllowed,
+              let cookieHeader = ascWebSessionCookieHeader() else {
             attachedSubmissionItemIDs = []
             return
         }
@@ -532,18 +534,8 @@ extension ASCManager {
     }
 
     func fetchAttachedSubmissionItemIDs(urlString: String, cookieHeader: String) async -> Set<String> {
-        guard let url = URL(string: urlString) else { return [] }
-
-        var request = URLRequest(url: url)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
-        request.setValue("https://appstoreconnect.apple.com", forHTTPHeaderField: "Origin")
-        request.setValue("https://appstoreconnect.apple.com/", forHTTPHeaderField: "Referer")
-        request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-        request.timeoutInterval = 10
-
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              let httpResponse = response as? HTTPURLResponse,
+        // IrisService attaches the cookie, checks the URL and refuses off-host redirects.
+        guard let (data, httpResponse) = await IrisService.getOnce(urlString, cookieHeader: cookieHeader),
               httpResponse.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return []

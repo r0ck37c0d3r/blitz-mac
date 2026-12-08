@@ -9,6 +9,7 @@ This is an independently maintained fork of [blitzdotdev/blitz-mac](https://gith
 ## What this fork changes
 
 - Simulator taps and swipes work under Xcode 27 (idb companion v1.8.0); idb failures are reported instead of ignored. See [docs/idb-companion.md](docs/idb-companion.md).
+- On Xcode 27, which has no Simulator app, simulators and the agent device tools work; the live simulator view needs Xcode 26 or earlier.
 - App Store Connect API calls are native Swift; the bundled, modified `asc` helper is gone. See [docs/asc.md](docs/asc.md).
 - Agents get the unmodified community [App Store Connect CLI](https://github.com/rorkai/App-Store-Connect-CLI) at a pinned, checksum-verified release, with its telemetry off.
 - No telemetry. The App Wall is removed.
@@ -29,14 +30,14 @@ The script downloads the latest release for your Mac, checks its checksum, signa
 - It works once this fork has published a release on its [releases page](https://github.com/r0ck37c0d3r/blitz-mac/releases). Until then it stops with a message, and you can build from source.
 - The release binaries are built and ad-hoc signed by the public [Release workflow](.github/workflows/release.yml) from the tagged source. They are not notarized and need no Apple Developer account.
 - An existing `Blitz.app` that is not a build of this fork (for example the original Blitz) is left alone unless you pass `--replace`.
-- An installed copy updates itself from this fork's releases, in the folder it runs from, through the copy of this script inside the app. The update log is `~/Library/Logs/Blitz/update.log`. Builds in `.build` do not update themselves.
+- An installed copy updates itself from this fork's releases, in the folder it runs from, through the copy of this script inside the app. You can cancel an update until Blitz quits for the swap; an update that fails after that is reported at the next launch. The update log is `~/Library/Logs/Blitz/update.log`. Builds in `.build` do not update themselves.
+- One install at a time per folder: a second run stops while the first holds `.Blitz.app.lock` in the install folder (a lock left by a killed run is taken over).
 - To remove Blitz, run the same line with `bash -s -- --uninstall` in place of `bash`. Your data in `~/.blitz` stays unless you add `--purge`.
 
 ### Requirements
 
-- macOS 14 or later.
+- A Mac with Apple silicon, macOS 14 or later.
 - Xcode 16 or later (full Xcode, not only the Command Line Tools), with an iOS Simulator runtime installed.
-- Apple silicon for simulator taps and swipes under Xcode 27. Intel Macs get idb companion v1.1.8, which cannot send touch input with Xcode 27.
 - No Apple Developer account. Builds are signed ad hoc unless you set `APPLE_SIGNING_IDENTITY`.
 
 ### Build from source
@@ -54,7 +55,7 @@ cd blitz-mac
 ./run.sh release
 ```
 
-`run.sh` builds the bundle, quits the copy of it that is already running, and opens the new one. `./run.sh stop` quits both. It never touches `/Applications/Blitz.app`.
+`run.sh` compiles, quits the copy that is already running (a build error leaves it running), bundles and opens the new one. `./run.sh stop` quits both. It never touches `/Applications/Blitz.app`.
 
 To keep the release build, quit Blitz and copy it to `/Applications`, replacing any older copy:
 
@@ -68,7 +69,7 @@ ditto .build/Blitz.app /Applications/Blitz.app
 The installer runs it for you. A build from source needs it once; without it, taps in the simulator view and the `device_*` tools that read or drive the screen (describe, tap, swipe, type, buttons, keys) fail. Screen capture, screenshots, launching apps, App Store Connect and the `asc` CLI work without it. Run it as your own user (not with `sudo`):
 
 ```bash
-bash scripts/pkg-scripts/postinstall --no-launch
+bash scripts/setup/setup.sh
 ```
 
 It installs into `~/.blitz`:
@@ -76,17 +77,9 @@ It installs into `~/.blitz`:
 | Piece | Location |
 | --- | --- |
 | Python 3.12 and fb-idb 1.1.7 | `~/.blitz/python` |
-| idb companion (v1.8.0 on Apple silicon, v1.1.8 on Intel) | `~/.blitz/idb-companion` |
+| idb companion v1.8.0 | `~/.blitz/idb-companion` |
 
-Pieces already at the pinned version are skipped, so it is safe to run again, for example after the idb companion pin changes. It also removes `~/.blitz/node-runtime`, which older versions installed. Downloads are pinned: Python by SHA-256, fb-idb and its dependencies by hash in `scripts/pkg-scripts/fb-idb-requirements.txt`. It prints its progress and writes a log to `~/Library/Logs/Blitz/install.log`, and exits non-zero if Python + fb-idb or the idb companion could not be installed. Without `--no-launch` it quits a running Blitz and opens `/Applications/Blitz.app` at the end, which is what the installer package relies on.
-
-Alternatively, build an unsigned installer package and install it, which runs the same setup plus Xcode checks (this is what `npm run install:local` does):
-
-```bash
-bash scripts/bundle.sh release
-bash scripts/build-pkg.sh
-sudo installer -pkg build/Blitz-*.pkg -target /
-```
+Pieces already at the pinned version are skipped, so it is safe to run again, for example after the idb companion pin changes; updates of the app run it again. It also removes `~/.blitz/node-runtime`, which older versions installed. Downloads are pinned: Python by SHA-256, fb-idb and its dependencies by hash in `scripts/setup/fb-idb-requirements.txt`. It prints its progress and writes a log to `~/Library/Logs/Blitz/install.log`, and exits non-zero if Python + fb-idb or the idb companion could not be installed. It refuses to run as root.
 
 ### Signing and running both builds
 
@@ -141,16 +134,16 @@ For another MCP client, add a stdio server whose command is `~/.blitz/blitz-maco
 ## Known issues
 
 - The device tools work with iOS simulators only, not physical devices.
-- On Intel Macs with Xcode 27, taps and typing fail (idb companion v1.1.8); describing the screen and screenshots work. See [docs/idb-companion.md](docs/idb-companion.md).
 
 ## Security and privacy
 
 - **No telemetry.** Blitz sends no analytics or usage data, and runs the `asc` CLI with its usage telemetry off (`DO_NOT_TRACK=1`).
 - **Network requests depend on the features you use.**
-  - The app: Apple's App Store Connect API and website (and Apple ID sign-in, if you use the web session); GitHub at launch for the pinned `asc` CLI binary; GitHub once per pin for the `rorkai/app-store-connect-cli-skills` commit; GitHub for update checks (release build only, against `r0ck37c0d3r/blitz-mac`).
+  - The app: Apple's App Store Connect API and website (and Apple ID sign-in, only if you turn on Apple ID web session in Settings); GitHub at launch for the pinned `asc` CLI binary; GitHub once per pin for the `rorkai/app-store-connect-cli-skills` commit; GitHub for update checks (release build only, against `r0ck37c0d3r/blitz-mac`).
   - The installer: GitHub (this fork's release files).
   - The setup script: GitHub (Python build, idb companion) and PyPI (fb-idb).
-- **The MCP server is local only.** It listens on a Unix socket (`/tmp/blitz-mcp-<uid>.sock`), not on a network port.
+- **The MCP server is local only.** It listens on a Unix socket (`~/.blitz/run/mcp.sock`, readable only by your user), not on a network port.
+- **Apple ID web session is opt-in.** Features that use Apple's internal App Store Connect endpoints stay off until you allow them; while off, `~/.blitz/asc-agent/web-session.json` does not exist. Settings > Apple ID turns them off and signs out.
 - **Credential files are owner-only.** Files holding App Store Connect keys or web sessions (`~/.blitz/asc-credentials.json`, `~/.blitz/asc-agent/`, signing keys in `~/.blitz/signing/`) are written as mode 0600 in 0700 folders; older files are tightened at launch.
 - **Screen capture** is limited to the iOS Simulator window. The app does not read contacts, photos or location.
 
@@ -163,7 +156,7 @@ swift build
 swift test
 ```
 
-The **Build & Verify** workflow ([.github/workflows/build.yml](.github/workflows/build.yml)) builds ad-hoc signed bundles for arm64 and Intel on pushes to `master` and on pull requests. The **Release** workflow ([.github/workflows/release.yml](.github/workflows/release.yml)) publishes a release when a `v*` tag is pushed. Neither needs secrets.
+The **Build & Verify** workflow ([.github/workflows/build.yml](.github/workflows/build.yml)) builds an ad-hoc signed arm64 bundle on pushes to `master` and on pull requests. The **Release** workflow ([.github/workflows/release.yml](.github/workflows/release.yml)) publishes a release when a `v*` tag is pushed. Neither needs secrets.
 
 ## Credits and license
 

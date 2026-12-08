@@ -39,6 +39,9 @@ struct ASCTabContent<Content: View>: View {
                     .font(.callout)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if asc.app == nil && asc.credentials != nil && !isLoading,
+                  let lookupError = asc.appLookupError {
+            errorView(lookupError.message)
         } else if asc.app == nil && asc.credentials != nil && !isLoading {
             ProjectBundleIDSelectorView(
                 appState: appState,
@@ -49,23 +52,7 @@ struct ASCTabContent<Content: View>: View {
                 standalone: true
             )
         } else if let error = asc.tabError[tab], !asc.hasLoadedTabData(tab) {
-            VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 32))
-                    .foregroundStyle(.orange)
-                Text(error)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: 360)
-
-                Button("Retry") {
-                    Task { await asc.refreshTabData(tab) }
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(32)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            errorView(error)
         } else {
             content()
                 .overlay(alignment: .topLeading) {
@@ -90,6 +77,27 @@ struct ASCTabContent<Content: View>: View {
                     }
                 }
         }
+    }
+
+    /// Retry reloads the tab, which first repeats a failed app lookup.
+    private func errorView(_ message: String) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 32))
+                .foregroundStyle(.orange)
+            Text(message)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+
+            Button("Retry") {
+                Task { await asc.refreshTabData(tab) }
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

@@ -53,8 +53,9 @@ private struct LocalRemote {
     defer { try? FileManager.default.removeItem(at: remote.directory) }
     let checkout = remote.checkout(remote.first)
 
-    let dir = try checkout.ensure()
+    let dir = try checkout.withCheckout { $0 }
     #expect(dir.lastPathComponent == remote.first)
+    #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path))
     #expect(checkout.isInstalled())
     let fm = FileManager.default
     #expect(fm.fileExists(atPath: checkout.skillsDirectory.appendingPathComponent("one/SKILL.md").path))
@@ -67,11 +68,11 @@ private struct LocalRemote {
     let remote = try LocalRemote()
     defer { try? FileManager.default.removeItem(at: remote.directory) }
     let checkout = remote.checkout(remote.first)
-    try checkout.ensure()
+    try checkout.withCheckout { _ in }
 
     // With the remote gone, only a run that skips the fetch can succeed.
     try FileManager.default.removeItem(at: remote.remote)
-    #expect(throws: Never.self) { try checkout.ensure() }
+    #expect(throws: Never.self) { try checkout.withCheckout { _ in } }
 }
 
 @Test func ascSkillsCheckoutFailsCleanlyForUnknownOrInvalidCommits() throws {
@@ -79,28 +80,90 @@ private struct LocalRemote {
     defer { try? FileManager.default.removeItem(at: remote.directory) }
 
     let unknown = remote.checkout(String(repeating: "0", count: 39) + "1")
-    #expect(throws: ASCSkillsCheckout.CheckoutError.self) { try unknown.ensure() }
+    #expect(throws: ASCSkillsCheckout.CheckoutError.self) { try unknown.withCheckout { _ in } }
     #expect(!unknown.isInstalled())
     let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: unknown.root.path)) ?? []).filter { $0 != ".lock" }
     #expect(leftovers.isEmpty)
 
     let invalid = remote.checkout("main")
-    #expect(throws: ASCSkillsCheckout.CheckoutError.invalidCommit("main")) { try invalid.ensure() }
+    #expect(throws: ASCSkillsCheckout.CheckoutError.invalidCommit("main")) { try invalid.withCheckout { _ in } }
 }
 
-@Test func ascSkillsCheckoutRemovesTheOldPinWhenANewOneIsInstalled() throws {
+@Test func ascSkillsCheckoutKeepsOtherPinsUsedInTheLastTwoWeeks() throws {
     let remote = try LocalRemote()
     defer { try? FileManager.default.removeItem(at: remote.directory) }
-    try remote.checkout(remote.first).ensure()
+    let fm = FileManager.default
+    let older = remote.checkout(remote.first)
+    try older.withCheckout { _ in }
     let unrelated = remote.directory.appendingPathComponent("asc-skills/notes.txt")
     try "keep".write(to: unrelated, atomically: true, encoding: .utf8)
-
+    // A pin another Blitz app uses: recent marker, kept.
     let newer = remote.checkout(remote.second)
-    try newer.ensure()
+    try newer.withCheckout { _ in }
+    #expect(Set(try fm.contentsOfDirectory(atPath: newer.root.path)) == [remote.first, remote.second, "notes.txt", ".lock"])
+    #expect(fm.fileExists(atPath: newer.skillsDirectory.appendingPathComponent("two/SKILL.md").path))
 
-    let names = Set(try FileManager.default.contentsOfDirectory(atPath: newer.root.path))
-    #expect(names == [remote.second, "notes.txt", ".lock"])
-    #expect(FileManager.default.fileExists(atPath: newer.skillsDirectory.appendingPathComponent("two/SKILL.md").path))
+    // Unused for longer than the retention: deleted at the next fetch.
+    let marker = older.checkoutDirectory.appendingPathComponent(ASCSkillsCheckout.lastUsedMarker)
+    let stale = Date().addingTimeInterval(-ASCSkillsCheckout.retention - 60)
+    try fm.setAttributes([.modificationDate: stale], ofItemAtPath: marker.path)
+    // A checkout from a Blitz without markers counts by its folder date.
+    let unmarked = newer.root.appendingPathComponent(String(repeating: "a", count: 40))
+    try fm.createDirectory(at: unmarked, withIntermediateDirectories: false)
+    try fm.setAttributes([.modificationDate: stale], ofItemAtPath: unmarked.path)
+    let recentUnmarked = newer.root.appendingPathComponent(String(repeating: "b", count: 40))
+    try fm.createDirectory(at: recentUnmarked, withIntermediateDirectories: false)
+    try fm.removeItem(at: newer.checkoutDirectory)
+    try newer.withCheckout { _ in }
+
+    #expect(Set(try fm.contentsOfDirectory(atPath: newer.root.path))
+        == [remote.second, String(repeating: "b", count: 40), "notes.txt", ".lock"])
+}
+
+@Test func ascSkillsCheckoutIgnoresGitVariablesOfTheEnvironment() throws {
+    let remote = try LocalRemote()
+    defer { try? FileManager.default.removeItem(at: remote.directory) }
+    // Another repository, at its first commit, that GIT_DIR points at.
+    let other = remote.directory.appendingPathComponent("other")
+    try LocalRemote.git(["clone", "--quiet", remote.remote.path, other.path], in: remote.directory)
+    try LocalRemote.git(["checkout", "--quiet", "--detach", remote.first], in: other)
+    var checkout = remote.checkout(remote.second)
+    checkout.baseEnvironment = [
+        "PATH": "/usr/bin:/bin",
+        "GIT_DIR": other.appendingPathComponent(".git").path,
+        "GIT_WORK_TREE": other.path,
+        "GIT_INDEX_FILE": other.appendingPathComponent(".git/index").path,
+    ]
+
+    try checkout.withCheckout { _ in }
+
+    #expect(checkout.isInstalled())
+    #expect(try LocalRemote.git(["rev-parse", "HEAD"], in: other) == remote.first)
+    #expect(try LocalRemote.git(["status", "--porcelain"], in: other).isEmpty)
+    let env = ASCSkillsCheckout.gitEnvironment(from: ["GIT_DIR": "/x", "GIT_SSH_COMMAND": "ssh", "HOME": "/h"])
+    #expect(env == ["HOME": "/h", "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"])
+}
+
+@Test func ascSkillsCheckoutDoesNotRetryAFailedFetchForFiveMinutes() throws {
+    let remote = try LocalRemote()
+    defer { try? FileManager.default.removeItem(at: remote.directory) }
+    let missing = remote.directory.appendingPathComponent("later.git")
+    let checkout = ASCSkillsCheckout(
+        root: remote.directory.appendingPathComponent("asc-skills"), remote: missing.path, commit: remote.first)
+
+    #expect { try checkout.withCheckout { _ in } } throws: { error in
+        if case .git = error as? ASCSkillsCheckout.CheckoutError { return true } else { return false }
+    }
+    // The remote is reachable now, but the failure is remembered.
+    try FileManager.default.copyItem(at: remote.remote, to: missing)
+    #expect { try checkout.withCheckout { _ in } } throws: { error in
+        if case .recentFailure = error as? ASCSkillsCheckout.CheckoutError { return true } else { return false }
+    }
+    #expect(!checkout.isInstalled())
+
+    ASCSkillsCheckout.resetFailureBackoff()
+    #expect(throws: Never.self) { try checkout.withCheckout { _ in } }
+    #expect(checkout.isInstalled())
 }
 
 @Test func ascSkillsCheckoutConcurrentEnsureCallsAllSucceedWithOneCheckout() async throws {
@@ -108,15 +171,16 @@ private struct LocalRemote {
     defer { try? FileManager.default.removeItem(at: remote.directory) }
     let checkout = remote.checkout(remote.first)
 
-    // Each task also reads the skills folder right after ensure(), as the project
+    // Each task also reads the skills folder inside withCheckout, as the project
     // writer does, so a call that replaced the checkout mid-copy would show up.
     let results = await withTaskGroup(of: Bool.self) { group in
         for _ in 0..<8 {
             group.addTask {
                 await Task.detached {
-                    guard let dir = try? checkout.ensure() else { return false }
-                    let skill = dir.appendingPathComponent("skills/one/SKILL.md")
-                    return (try? String(contentsOf: skill, encoding: .utf8)) == "first"
+                    let text = try? checkout.withCheckout { dir in
+                        try String(contentsOf: dir.appendingPathComponent("skills/one/SKILL.md"), encoding: .utf8)
+                    }
+                    return text == "first"
                 }.value
             }
         }
@@ -145,7 +209,7 @@ private struct LocalRemote {
     let old = Date().addingTimeInterval(-ASCSkillsCheckout.staleStagingAge - 60)
     try fm.setAttributes([.modificationDate: old], ofItemAtPath: stale.path)
 
-    try remote.checkout(remote.first).ensure()
+    try remote.checkout(remote.first).withCheckout { _ in }
 
     #expect(fm.fileExists(atPath: recent.path))
     #expect(!fm.fileExists(atPath: stale.path))

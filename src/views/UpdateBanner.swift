@@ -93,9 +93,7 @@ struct UpdateCardContent: View {
                         .frame(maxWidth: .infinity)
                 }
 
-                Text("Please wait...")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                cancelButton
             }
 
         case .installing:
@@ -111,9 +109,7 @@ struct UpdateCardContent: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Text("Please wait...")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                cancelButton
             }
 
         case .failed(let message):
@@ -134,7 +130,7 @@ struct UpdateCardContent: View {
 
                 HStack(spacing: 12) {
                     Button("Retry") {
-                        Task { await autoUpdate.performUpdate() }
+                        Task { await autoUpdate.retry() }
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
@@ -149,6 +145,23 @@ struct UpdateCardContent: View {
 
         default:
             EmptyView()
+        }
+    }
+
+    /// Cancel while the installer can still stop without touching the app; afterwards
+    /// the restart notice.
+    @ViewBuilder
+    private var cancelButton: some View {
+        if autoUpdate.canCancelUpdate {
+            Button("Cancel") {
+                autoUpdate.cancelUpdate()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+        } else {
+            Text("Please wait...")
+                .font(.caption)
+                .foregroundStyle(.tertiary)
         }
     }
 }
@@ -177,7 +190,20 @@ struct UpdateSettingsRow: View {
         switch autoUpdate.state {
         case .idle:
             Button("Check for Updates") {
-                Task { await autoUpdate.checkForUpdate() }
+                Task { await autoUpdate.checkForUpdate(userInitiated: true) }
+            }
+
+        case .checkFailed:
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                Text("Could not check for updates")
+                    .font(.callout)
+                Spacer()
+                Button("Try Again") {
+                    Task { await autoUpdate.checkForUpdate(userInitiated: true) }
+                }
+                .controlSize(.small)
             }
 
         case .checking:
@@ -197,7 +223,7 @@ struct UpdateSettingsRow: View {
                     .font(.callout)
                 Spacer()
                 Button("Check Again") {
-                    Task { await autoUpdate.checkForUpdate() }
+                    Task { await autoUpdate.checkForUpdate(userInitiated: true) }
                 }
                 .controlSize(.small)
             }

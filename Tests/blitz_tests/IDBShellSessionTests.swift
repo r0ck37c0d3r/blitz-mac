@@ -4,16 +4,18 @@ import Testing
 
 /// Drives IDBShellSession against a fake `idb shell --no-prompt` that follows
 /// fb-idb's protocol: SUCCESS=1, or error text on stderr then SUCCESS=0.
-private func makeFakeIdbShell() throws -> URL {
+private func makeFakeIdbShell(ignoreSIGTERM: Bool = false) throws -> URL {
     let dir = FileManager.default.temporaryDirectory
         .appendingPathComponent("blitz-idb-shell-tests-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let script = dir.appendingPathComponent("idb")
     try """
     #!/bin/bash
+    \(ignoreSIGTERM ? "trap '' TERM" : "")
     while IFS= read -r line; do
       case "$line" in
         ok*) echo "SUCCESS=1" ;;
+        slow*) sleep 1; echo "SUCCESS=1" ;;
         fail*) echo "SimulatorKit is required for HID interactions" >&2; echo "SUCCESS=0" ;;
         die*) echo "idb ui button: error: invalid choice" >&2; exit 2 ;;
         hang*) ;;
@@ -68,5 +70,36 @@ private func makeFakeIdbShell() throws -> URL {
         Issue.record("expected timeout")
     } catch let IDBShellSession.Failure.timedOut(command, _) {
         #expect(command == "hang")
+    }
+}
+
+@Test func idbShellTimeoutStartsWhenTheCommandIsSent() async throws {
+    let session = try IDBShellSession(executable: try makeFakeIdbShell().path, arguments: ["shell", "--no-prompt"])
+    defer { session.terminate() }
+    // The second command waits about 1 s behind the first; its 0.6 s limit
+    // counts from when it is written, so it must not time out while queued.
+    async let first: Void = session.send("slow type", timeout: 3)
+    try await Task.sleep(for: .milliseconds(100))
+    try await session.send("ok tap", timeout: 0.6)
+    try await first
+    #expect(session.isUsable)
+}
+
+@Test func idbShellIsPoisonedAtATimeout() async throws {
+    // The shell ignores SIGTERM, so it is still running and its late answer
+    // arrives; without the poison it would answer the next command.
+    let session = try IDBShellSession(executable: try makeFakeIdbShell(ignoreSIGTERM: true).path, arguments: ["shell", "--no-prompt"])
+    do {
+        try await session.send("slow type", timeout: 0.3)
+        Issue.record("expected timeout")
+    } catch let IDBShellSession.Failure.timedOut(command, _) {
+        #expect(command == "slow type")
+    }
+    #expect(!session.isUsable)
+    do {
+        try await session.send("ok tap", timeout: 3)
+        Issue.record("expected the poisoned session to refuse")
+    } catch let IDBShellSession.Failure.unusable(command) {
+        #expect(command == "ok tap")
     }
 }

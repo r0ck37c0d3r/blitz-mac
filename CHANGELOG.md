@@ -2,6 +2,7 @@
 
 ## 1.0.36
 - First release of the independently maintained fork (r0ck37c0d3r/blitz-mac). Updates now come from this fork's releases
+- Apple silicon only; Intel builds are no longer made
 - Agents control the simulator through Blitz's own MCP server: read the screen, tap, swipe, type, press buttons, launch apps, take screenshots
 - Blitz no longer installs or configures the blitz-iphone server and no longer needs Node.js. Leftover blitz-iphone entries are removed from projects
 - Simulator taps and swipes work under Xcode 27 on Apple silicon, and failed taps are reported instead of ignored
@@ -11,15 +12,27 @@
 - No telemetry. App Wall is removed
 - Credential files are readable only by you, and agent launches leave no Blitz variables in your shell
 - One-line install script, and a separate dev build that can sit next to the release build
-- Blitz edits only its own entries in your agent config files (`.mcp.json`, `opencode.json`, `.codex/config.toml`, Claude settings), leaves a file it cannot parse untouched, and saves a copy beside the file before changing it (`<name>.blitz-backup-<time>`, newest 3 kept)
-- Blitz no longer creates `CLAUDE.md`, so a project's `AGENTS.md` stays visible to Claude Code. Its agent guide is `.claude/rules/blitz.md`; an unedited `CLAUDE.md` from an older Blitz is removed
-- Blitz replaces only the skill folders it installs, and only when their version changes. In git repositories its files are added to `.git/info/exclude`
-- Shell integration writes through a symlinked `~/.zshrc`, backs it up first, and never empties a file it cannot read
-- Updates install where Blitz runs, with the same checks as the installer, and the previous version is restored if an update fails
-- Setup downloads are verified by checksum. Logs are in `~/Library/Logs/Blitz/`
-- Fixed a crash when an agent disconnected while a tool was running. Simulator tools time out instead of hanging
-- `device_type_text` types newlines, tabs and quotes correctly. Tapping by label no longer taps off screen
-- Rate-limited App Store Connect requests are retried
+- Blitz edits only its own entries in your agent config files (`.mcp.json`, `opencode.json`, `.codex/config.toml`, Claude settings) and keeps their formatting, key order and your own settings. It leaves a file it cannot read safely untouched, and saves a copy beside the file before changing it (`<name>.blitz-backup-<time>`: the original and the two newest are kept, with the file's permissions)
+- Blitz no longer creates `CLAUDE.md`, so a project's `AGENTS.md` stays visible to Claude Code. Its agent guide is `.claude/rules/blitz.md`, which says it is generated; an edited copy is backed up before it is rewritten. An unedited `CLAUDE.md` from an older Blitz is removed
+- Blitz replaces only the skill folders it installs, repairs and retires its own, and does not install a project copy of a skill you already have in `~/.claude/skills` or `~/.agents/skills`
+- In git repositories, including worktrees and sub-folder projects, Blitz's files are added to `.git/info/exclude`. Config files you wrote yourself stay visible to `git status`
+- Opening a project no longer removes ASC CLI permissions you granted
+- Shell integration keeps every byte it does not own, writes through a symlinked rc file, refuses read-only files and files with stray Blitz markers, and writes bash's block to the login file
+- Apple ID web session features (creating apps, attaching in-app purchases, App Review messages) need your permission, asked once. Turn them on or off and sign out in Settings > Apple ID. While they are off, Blitz sends nothing with your Apple ID session
+- The Apple ID session is sent only to App Store Connect and never across a redirect
+- App Store Connect outages, rate limits and network failures are shown as that error with Retry, not as a missing bundle ID. Rate-limited requests are retried
+- iPad screenshots are required only when the app supports iPad. Submission history shows Apple's current state for each submission
+- Updates install where Blitz runs, with the same checks as the installer, can be cancelled, and always leave a working app. A failed update is reported at the next launch. Updates also refresh Python, fb-idb and the idb companion
+- The installer allows one install at a time and stops a stalled download. Setup downloads are verified by checksum. Logs are in `~/Library/Logs/Blitz/`
+- Removed the unused installer package, two code-signing exceptions and the camera permission
+- The MCP socket moved from `/tmp` to `~/.blitz/run/mcp.sock`. A slow client no longer blocks other requests, quitting one Blitz no longer breaks another, and a delivered request is never sent twice
+- Fixed a crash when an agent disconnected while a tool was running, and a crash at launch on a Codex config with an empty Blitz table
+- Command timeouts stop the whole process group and return the output read so far
+- Selecting a simulator works on Xcode 27, and Blitz keeps your choice while the device stays booted. Device tool results name the simulator they acted on
+- Screenshots use the device's real screen size, so tap positions match on every model
+- `device_type_text` types newlines, tabs and quotes correctly. Tapping by label no longer taps off screen. Closing an app that is not running no longer stops a batch of actions
+- `get_tab_state` loads a tab's data before it reports
+- On Xcode 27, which has no Simulator app, the live simulator view is not available; simulators and the agent device tools work
 
 ## 1.0.35
 - Blitz now detects all of your apps in App Store Connect and imports them into the dashboard, no more manual bundleID setup for existing projects. 

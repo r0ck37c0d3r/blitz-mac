@@ -248,6 +248,11 @@ extension MCPExecutor {
             tab = await MainActor.run { appState.activeTab }
         }
 
+        // App Store Connect tabs show cached data, which is empty until the tab
+        // was loaded once: load it now so empty arrays mean "nothing exists".
+        let tracksLoading = tab.isASCTab || tab == .app
+        let loadOutcome = tracksLoading ? await loadASCTabIfNeeded(tab) : nil
+
         if tab == .app {
             await appState.ascManager.syncOverviewSubmissionReadiness(forceRefresh: true)
         }
@@ -258,6 +263,20 @@ extension MCPExecutor {
                 "tab": tab.rawValue,
                 "isLoading": asc.isLoadingTab[tab] ?? false,
             ]
+            if tracksLoading {
+                let loaded = asc.loadedTabs.contains(tab)
+                value["loaded"] = loaded
+                if !loaded {
+                    value["loadStatus"] = Self.unloadedTabStatus(
+                        timedOut: loadOutcome == .timedOut,
+                        stillLoading: asc.isLoadingTab[tab] == true || asc.isLoadingApp,
+                        tabError: asc.tabError[tab],
+                        hasCredentials: asc.credentials != nil,
+                        hasApp: asc.app != nil,
+                        appError: asc.appLookupError?.localizedDescription ?? asc.credentialsError
+                    )
+                }
+            }
             if let error = asc.tabError[tab] { value["error"] = error }
             if let writeErr = asc.writeError { value["writeError"] = writeErr }
             if tab.isASCTab, let app = asc.app {
@@ -275,6 +294,51 @@ extension MCPExecutor {
         }
 
         return mcpJSON(result)
+    }
+
+    enum ASCTabLoadOutcome: Equatable { case alreadyLoaded, finished, timedOut }
+
+    /// Seconds `get_tab_state` waits for a tab's first load.
+    static let tabLoadWait: Double = 30
+
+    /// Starts the first load of an App Store Connect tab and waits for it, at
+    /// most `tabLoadWait` seconds. The load keeps running after a timeout.
+    func loadASCTabIfNeeded(_ tab: AppTab) async -> ASCTabLoadOutcome {
+        let asc = await MainActor.run { appState.ascManager }
+        if await MainActor.run(body: { asc.loadedTabs.contains(tab) }) { return .alreadyLoaded }
+        let load = Task { @MainActor in await asc.fetchTabData(tab) }
+        let finished = await Self.waitForTask(load, seconds: Self.tabLoadWait)
+        return finished ? .finished : .timedOut
+    }
+
+    /// Waits for `task` to finish, at most `seconds`. Returns false on timeout
+    /// (the task is not cancelled).
+    static func waitForTask(_ task: Task<Void, Never>, seconds: Double) async -> Bool {
+        let once = ResumeOnce()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            Task {
+                await task.value
+                if once.claim() { continuation.resume(returning: true) }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                if once.claim() { continuation.resume(returning: false) }
+            }
+        }
+    }
+
+    /// Why a tab has no data yet, in words an agent can act on.
+    static func unloadedTabStatus(
+        timedOut: Bool, stillLoading: Bool, tabError: String?,
+        hasCredentials: Bool, hasApp: Bool, appError: String?
+    ) -> String {
+        if let tabError { return "Loading failed: \(tabError)" }
+        if timedOut || stillLoading { return "Still loading; call get_tab_state again shortly. The data below is not final." }
+        if !hasCredentials { return "Not loaded: App Store Connect is not connected. The data below is not final." }
+        if !hasApp {
+            return "Not loaded: no App Store Connect app is linked to this project" + (appError.map { " (\($0))" } ?? "") + ". The data below is not final."
+        }
+        return "Not loaded. The data below is not final."
     }
 
     /// Extract tab-specific state data. Must be called on MainActor.
@@ -581,5 +645,18 @@ extension MCPExecutor {
             }
         }
         return ["feedback": items, "selectedBuildId": asc.selectedBuildId ?? ""]
+    }
+}
+
+/// Lets exactly one of several racing callers resume a continuation.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if claimed { return false }
+        claimed = true
+        return true
     }
 }

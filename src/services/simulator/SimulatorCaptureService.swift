@@ -63,12 +63,16 @@ final class SimulatorCaptureService: NSObject, @unchecked Sendable {
         logger.info("Starting capture at \(Self.fps) FPS...")
 
         // Step 1: Query SCShareableContent ONCE to get permission sorted out.
-        // If this throws, it's a permission error — bail immediately, no retry.
+        // If this throws, bail immediately, no retry. It is a permission problem
+        // only when macOS says Blitz lacks screen recording access.
         let initialContent: SCShareableContent
         do {
             initialContent = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         } catch {
             logger.error("SCShareableContent failed: \(error.localizedDescription)")
+            if CGPreflightScreenCaptureAccess() {
+                throw CaptureError.windowListFailed(error.localizedDescription)
+            }
             throw CaptureError.screenRecordingDenied(error.localizedDescription)
         }
 
@@ -91,6 +95,9 @@ final class SimulatorCaptureService: NSObject, @unchecked Sendable {
         }
 
         guard let window else {
+            if await SimulatorService.simulatorAppURL() == nil {
+                throw CaptureError.simulatorAppMissing
+            }
             throw CaptureError.simulatorWindowNotFound
         }
 
@@ -224,15 +231,28 @@ final class SimulatorCaptureService: NSObject, @unchecked Sendable {
         logger.error("Stream error: \(error.localizedDescription)")
     }
 
-    enum CaptureError: Error, LocalizedError {
+    enum CaptureError: Error, LocalizedError, Equatable {
         case simulatorWindowNotFound
+        /// This Xcode has no Simulator app (Xcode 27), so there is no window to capture.
+        case simulatorAppMissing
         case screenRecordingDenied(String)
+        case windowListFailed(String)
         case captureStartFailed(String)
+
+        /// Whether granting screen recording access could fix it.
+        var isPermissionProblem: Bool {
+            if case .screenRecordingDenied = self { return true }
+            return false
+        }
 
         var errorDescription: String? {
             switch self {
             case .simulatorWindowNotFound:
-                return "Could not find iOS Simulator window. Make sure Simulator.app is running."
+                return "Could not find the Simulator window. Make sure the Simulator app is running and its window is on screen."
+            case .simulatorAppMissing:
+                return "The live view needs the Simulator app, which this version of Xcode does not include. The simulator is still running, and agents can use it through the device tools."
+            case .windowListFailed(let msg):
+                return "Could not list windows to capture: \(msg)"
             case .screenRecordingDenied(let msg):
                 return "Screen recording permission denied. Grant access in System Settings → Privacy & Security → Screen Recording, then restart Blitz. If the Quit & Restart popup does not appear after enabling the screen recording permission for Blitz, reboot your Mac. (\(msg))"
             case .captureStartFailed(let msg):

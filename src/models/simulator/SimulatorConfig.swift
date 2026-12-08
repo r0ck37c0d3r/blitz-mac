@@ -47,7 +47,37 @@ struct SimulatorConfigDatabase {
     /// Whether a simulator name matches a supported device (fuzzy).
     static func isSupported(_ simulatorName: String) -> Bool {
         if devices[simulatorName] != nil { return true }
-        return devices.keys.contains { simulatorName.contains($0) }
+        return devices.keys.contains { nameContainsModel(simulatorName, $0) }
+    }
+
+    /// Whether `name` contains the model name `key` as whole words: "My iPhone 17 Pro"
+    /// contains "iPhone 17 Pro", but "iPhone 17e" does not contain "iPhone 17".
+    static func nameContainsModel(_ name: String, _ key: String) -> Bool {
+        var searchRange = name.startIndex..<name.endIndex
+        while let range = name.range(of: key, range: searchRange) {
+            let beforeOK = range.lowerBound == name.startIndex
+                || !(name[name.index(before: range.lowerBound)].isLetter || name[name.index(before: range.lowerBound)].isNumber)
+            let afterOK = range.upperBound == name.endIndex
+                || !(name[range.upperBound].isLetter || name[range.upperBound].isNumber)
+            if beforeOK && afterOK { return true }
+            searchRange = name.index(after: range.lowerBound)..<name.endIndex
+        }
+        return false
+    }
+
+    /// The model name a CoreSimulator device type identifier stands for:
+    /// "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro" gives "iPhone 17 Pro".
+    static func modelName(fromDeviceType identifier: String?) -> String? {
+        guard let identifier, let last = identifier.split(separator: ".").last, !last.isEmpty else { return nil }
+        return last.replacingOccurrences(of: "-", with: " ")
+    }
+
+    /// Config only for an exact model match: the device type's model name, else the
+    /// simulator name itself. Nil for any other device; callers must not guess a size.
+    static func exactConfig(name: String?, deviceTypeIdentifier: String?) -> SimulatorDeviceConfig? {
+        if let model = modelName(fromDeviceType: deviceTypeIdentifier), let config = devices[model] { return config }
+        if let name, let config = devices[name] { return config }
+        return nil
     }
 
     /// Fallback config (iPhone 16 values).
@@ -66,7 +96,7 @@ struct SimulatorConfigDatabase {
         // Fuzzy: longer keys first so "iPhone 16 Pro" matches before "iPhone 16"
         let sorted = devices.keys.sorted { $0.count > $1.count }
         for key in sorted {
-            if name.contains(key) { return devices[key]! }
+            if nameContainsModel(name, key) { return devices[key]! }
         }
 
         return fallbackConfig

@@ -3,8 +3,8 @@ import Darwin
 import Foundation
 
 /// One pinned release of the App Store Connect CLI
-/// (https://github.com/rorkai/App-Store-Connect-CLI, MIT): version plus one
-/// download URL and SHA-256 per CPU architecture.
+/// (https://github.com/rorkai/App-Store-Connect-CLI, MIT): version plus the
+/// download URL and SHA-256 of its macOS arm64 binary (Blitz is arm64 only).
 struct ASCCLIRelease: Sendable, Equatable {
     struct Asset: Sendable, Equatable {
         let url: URL
@@ -12,42 +12,22 @@ struct ASCCLIRelease: Sendable, Equatable {
         let sha256: String
     }
 
-    enum Architecture: String, Sendable {
-        case arm64
-        case amd64
-
-        static var current: Architecture {
-            #if arch(arm64)
-            return .arm64
-            #else
-            return .amd64
-            #endif
-        }
-    }
-
     let version: String
-    let assets: [Architecture: Asset]
+    let asset: Asset
 
     /// The release Blitz installs at `~/.blitz/bin/asc-real`.
     ///
     /// To move the pin: pick a release on
-    /// https://github.com/rorkai/App-Store-Connect-CLI/releases, take the two
-    /// macOS binaries (`asc_<version>_macOS_arm64`, `asc_<version>_macOS_amd64`)
-    /// and their lines from that release's checksums file, update the three
-    /// values below, then re-check docs/asc.md ("Moving the pin"). Never point
+    /// https://github.com/rorkai/App-Store-Connect-CLI/releases, take the
+    /// macOS arm64 binary (`asc_<version>_macOS_arm64`) and its line from that
+    /// release's checksums file, update the three values below, then re-check docs/asc.md ("Moving the pin"). Never point
     /// this at "latest".
     static let pinned = ASCCLIRelease(
         version: "7.16.0",
-        assets: [
-            .arm64: Asset(
-                url: URL(string: "https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.16.0/asc_7.16.0_macOS_arm64")!,
-                sha256: "04e9de1cedb3f9fd848124264f7ee3cf3f1bfcdc001c9bbf987e5476d09da23c"
-            ),
-            .amd64: Asset(
-                url: URL(string: "https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.16.0/asc_7.16.0_macOS_amd64")!,
-                sha256: "26514b5db3fb0194f5798de8f1d6da899fa1d74c2bc65f36d4cd82e7117b86b0"
-            ),
-        ]
+        asset: Asset(
+            url: URL(string: "https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.16.0/asc_7.16.0_macOS_arm64")!,
+            sha256: "04e9de1cedb3f9fd848124264f7ee3cf3f1bfcdc001c9bbf987e5476d09da23c"
+        )
     )
 
     /// Commit of https://github.com/rorkai/app-store-connect-cli-skills that
@@ -83,7 +63,6 @@ actor ASCCLIInstaller {
 
     let blitzRoot: URL
     let release: ASCCLIRelease
-    let architecture: ASCCLIRelease.Architecture
     private let download: Download
     private let probeVersion: VersionProbe
     private var running: Task<Outcome, Never>?
@@ -91,13 +70,11 @@ actor ASCCLIInstaller {
     init(
         blitzRoot: URL = BlitzPaths.root,
         release: ASCCLIRelease = .pinned,
-        architecture: ASCCLIRelease.Architecture = .current,
         download: @escaping Download = ASCCLIInstaller.urlSessionDownload,
         probeVersion: @escaping VersionProbe = ASCCLIInstaller.runVersion
     ) {
         self.blitzRoot = blitzRoot
         self.release = release
-        self.architecture = architecture
         self.download = download
         self.probeVersion = probeVersion
     }
@@ -162,9 +139,7 @@ actor ASCCLIInstaller {
         if isCurrent(fileManager: fileManager) {
             return .alreadyInstalled
         }
-        guard let asset = release.assets[architecture] else {
-            return .failed(reason: "no \(architecture.rawValue) build in the pinned release")
-        }
+        let asset = release.asset
 
         do {
             try fileManager.createDirectory(
@@ -222,10 +197,19 @@ actor ASCCLIInstaller {
         return .installed(version: release.version)
     }
 
+    /// Staging files younger than this may belong to another running Blitz (release
+    /// and dev apps share `~/.blitz`) that is still downloading, so they are kept.
+    static let staleStagingAge: TimeInterval = 60 * 60
+
     private func removeStaleStagingFiles(fileManager: FileManager) {
         let names = (try? fileManager.contentsOfDirectory(atPath: binDirectory.path)) ?? []
+        let now = Date()
         for name in names where name.hasPrefix(Self.stagingPrefix) {
-            try? fileManager.removeItem(at: binDirectory.appendingPathComponent(name))
+            let url = binDirectory.appendingPathComponent(name)
+            let modified = (try? fileManager.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? now
+            if now.timeIntervalSince(modified) >= Self.staleStagingAge {
+                try? fileManager.removeItem(at: url)
+            }
         }
     }
 

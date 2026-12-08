@@ -8,50 +8,69 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/r0ck37c0d3r/blitz-mac/master/install.sh | bash -s -- --replace
 #
-# What it does: checks the Mac, downloads Blitz.app.zip (Apple silicon) or
-# Blitz-x86_64.app.zip (Intel) and SHA256SUMS.txt from the release, checks
-# the checksum, bundle id, source repository, version (with --version) and
-# code signature, installs the app to /Applications (or ~/Applications when
-# /Applications is not writable), then runs the app's setup script, which
+# What it does: checks the Mac (macOS 14 or later, Apple silicon), resolves
+# the latest release to its tag (or takes --version), downloads Blitz.app.zip
+# and SHA256SUMS.txt from that tag, checks the checksum, bundle id, source
+# repository, version (= tag) and code signature, installs the app to
+# /Applications (or ~/Applications when /Applications is not writable), then
+# runs the app's setup script (Contents/Resources/setup/setup.sh), which
 # installs Blitz's simulator tools into ~/.blitz. It never uses sudo and
-# never opens the app unless --open is given.
+# never opens the app unless --open is given. One install at a time per
+# folder: it holds <install dir>/.Blitz.app.lock while it runs.
 #
 # The in-app updater runs the copy of this script inside the app
 # (Contents/Resources/install.sh) with --version v<new> --open, no terminal,
-# BLITZ_INSTALL_DIR set to the folder of the running app, and
-# BLITZ_UPDATE_CONTEXT=auto-update, which the setup script reads. Its output
-# goes to ~/Library/Logs/Blitz/update.log.
+# a minimal environment with BLITZ_INSTALL_DIR set to the folder of the
+# running app, BLITZ_APP_PID to its pid and BLITZ_UPDATE_CONTEXT=auto-update.
+# Its output goes to ~/Library/Logs/Blitz/update.log.
 #
 # Environment:
 #   BLITZ_INSTALL_DIR       folder to install Blitz.app into (default /Applications)
+#   BLITZ_APP_PID           pid of the Blitz that started this update; treated as
+#                           running from the destination even when it was launched
+#                           through a symbolic link
 #   BLITZ_UPDATE_CONTEXT    auto-update when run by the in-app updater
 # Overrides for testing only:
 #   BLITZ_RELEASE_BASE_URL  releases URL (default https://github.com/r0ck37c0d3r/blitz-mac/releases);
-#                           files are read from <base>/latest/download/<asset> or
-#                           <base>/download/<tag>/<asset>
+#                           <base>/latest must redirect to <base>/tag/<tag>; files are
+#                           read from <base>/download/<tag>/<asset>. Allows http.
 #   BLITZ_HOME              Blitz data folder (default ~/.blitz); passed to the setup script
 #   BLITZ_SETUP_SCRIPT      setup script to run instead of the installed app's own
 
+# System tools only: a Homebrew curl or GNU coreutils earlier on the user's
+# PATH must not be used.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
 # State for cleanup(), which runs when the script exits, also on an interrupt
 # or termination. Globals, because main's locals are gone when the EXIT trap
-# runs after main returns.
+# runs after main returns. Each is set BEFORE the step it describes, and
+# cleanup() decides what happened by looking at what exists, so a signal at
+# any instant leaves a true message and, if possible, a working Blitz.app.
 INSTALL_WORK=""      # download folder
+INSTALL_LOCK=""      # <install dir>/.Blitz.app.lock, once this script holds it
 INSTALL_STAGING=""   # new app being copied next to the destination
-INSTALL_OLD=""       # previous app, moved aside
+INSTALL_OLD=""       # where the previous app is (being) moved aside
 INSTALL_DEST=""      # <install dir>/Blitz.app
-INSTALL_SWAPPED=0    # 1 once the new app is in place
+INSTALL_MOVING=0     # 1 from just before the new app is moved into place
 INSTALL_REOPEN=0     # 1 when this script quit Blitz and --open was given
 
 # Puts the previous app back unless the new one is in place, removes the
-# staging copy and downloads, and reopens Blitz after a failed update.
+# staging copy and downloads, releases the lock, and reopens Blitz after a
+# failed update. Runs without -e: every step is attempted.
 cleanup() {
     local status=$?
+    set +e
     trap - EXIT INT TERM
-    if [ -n "$INSTALL_STAGING" ] && [ -e "$INSTALL_STAGING" ]; then
-        rm -rf "${INSTALL_STAGING:?}"
+    # The new app is in place once the move has started, the staging copy is
+    # gone and the destination exists (mv within one folder is a rename).
+    local swapped=0
+    if [ "$INSTALL_MOVING" = 1 ] && [ -n "$INSTALL_STAGING" ] && [ ! -e "$INSTALL_STAGING" ] \
+        && [ -e "$INSTALL_DEST" ]; then
+        swapped=1
     fi
     if [ -n "$INSTALL_OLD" ] && [ -e "$INSTALL_OLD" ]; then
-        if [ "$INSTALL_SWAPPED" = 1 ]; then
+        if [ "$swapped" = 1 ]; then
             rm -rf "${INSTALL_OLD:?}" 2>/dev/null \
                 || printf 'Warning: could not delete the previous app at %s; remove it yourself.\n' "$INSTALL_OLD" >&2
         elif [ ! -e "$INSTALL_DEST" ] && mv "$INSTALL_OLD" "$INSTALL_DEST"; then
@@ -60,9 +79,16 @@ cleanup() {
             printf 'Warning: the previous app is at %s; move it back to %s yourself.\n' "$INSTALL_OLD" "$INSTALL_DEST" >&2
         fi
     fi
-    if [ -n "$INSTALL_WORK" ]; then rm -rf "${INSTALL_WORK:?}"; fi
+    if [ -n "$INSTALL_STAGING" ] && [ -e "$INSTALL_STAGING" ]; then
+        rm -rf "${INSTALL_STAGING:?}" 2>/dev/null \
+            || printf 'Warning: could not delete the unfinished copy at %s; remove it yourself.\n' "$INSTALL_STAGING" >&2
+    fi
+    if [ -n "$INSTALL_WORK" ]; then rm -rf "${INSTALL_WORK:?}" 2>/dev/null; fi
+    if [ -n "$INSTALL_LOCK" ] && [ "$(cat "$INSTALL_LOCK/pid" 2>/dev/null)" = "$$" ]; then
+        rm -rf "${INSTALL_LOCK:?}" 2>/dev/null
+    fi
     if [ "$status" != 0 ] && [ "$INSTALL_REOPEN" = 1 ] && [ -d "$INSTALL_DEST" ]; then
-        open "$INSTALL_DEST" 2>/dev/null || true
+        open "$INSTALL_DEST" 2>/dev/null
     fi
     exit "$status"
 }
@@ -165,11 +191,20 @@ EOF
     }
 
     # Pids of processes running an executable inside the app at $1 (the path is
-    # matched literally: regex characters in it are escaped).
+    # matched literally: regex characters in it are escaped), plus, for the
+    # destination, BLITZ_APP_PID while it still runs a Blitz executable: the
+    # updater's own app may have been launched through a symbolic link, which
+    # the path match does not see.
     app_pids() {
-        local pattern
+        local pattern app_pid="${BLITZ_APP_PID:-}"
         pattern=$(printf '%s' "$1/Contents/MacOS/" | sed 's/[][\\.*^$+?(){}|]/\\&/g')
         pgrep -f "^$pattern" 2>/dev/null || true
+        case "$app_pid" in ""|*[!0-9]*) return 0 ;; esac
+        [ "$1" = "${INSTALL_DEST:-}" ] || return 0
+        case "$(ps -o args= -p "$app_pid" 2>/dev/null)" in
+            */Blitz.app/Contents/MacOS/*)
+                pgrep -f "^$pattern" 2>/dev/null | grep -qx "$app_pid" || echo "$app_pid" ;;
+        esac
     }
     app_running() { [ -n "$(app_pids "$1")" ]; }
 
@@ -192,15 +227,84 @@ EOF
         return 1
     }
 
-    # Downloads $1 to $2. Returns 0, or 4 for HTTP 404, or 1 for other errors.
+    # curl options for every request: give up on a stalled transfer (under 1 KB/s
+    # for 30 s) and use HTTPS only, also after redirects (http is allowed only
+    # for the testing override of the release URL).
+    local PROTO="=https"
+    [ -n "${BLITZ_RELEASE_BASE_URL:-}" ] && PROTO="=http,https"
+    curl_get() {
+        curl -sS --proto "$PROTO" --proto-redir "$PROTO" --connect-timeout 20 \
+            --speed-limit 1024 --speed-time 30 "$@"
+    }
+
+    # Downloads $1 to $2. Returns 0, or 4 for HTTP 404, or 1 for other errors
+    # with the reason in FETCH_ERROR (curl's own message when curl failed).
+    FETCH_ERROR=""
     fetch() {
-        local code
-        code=$(curl -sSL --retry 2 --connect-timeout 20 -w '%{http_code}' -o "$2" "$1" 2>/dev/null) || code="${code:-000}"
+        local code rc=0 errfile="$work/curl.err"
+        code=$(curl_get -L --retry 2 -w '%{http_code}' -o "$2" "$1" 2> "$errfile") || rc=$?
+        if [ "$rc" != 0 ]; then
+            FETCH_ERROR=$(tail -n 1 "$errfile" 2>/dev/null)
+            FETCH_ERROR="${FETCH_ERROR:-curl exit $rc}"
+            return 1
+        fi
         case "$code" in
             200) return 0 ;;
             404) return 4 ;;
-            *) warn "downloading $1 failed (HTTP $code)"; return 1 ;;
+            *) FETCH_ERROR="HTTP $code"; return 1 ;;
         esac
+    }
+
+    # Prints the tag that <base>/latest redirects to (<base>/tag/vX.Y.Z), without
+    # following the redirect. Returns 4 when there is no published release
+    # (404, or a redirect without a tag), 1 for other errors (FETCH_ERROR).
+    resolve_latest_tag() {
+        local out rc=0 errfile="$work/curl.err" code location tag
+        out=$(curl_get --retry 2 -o /dev/null -w '%{http_code} %{redirect_url}' "$BASE_URL/latest" 2> "$errfile") || rc=$?
+        if [ "$rc" != 0 ]; then
+            FETCH_ERROR=$(tail -n 1 "$errfile" 2>/dev/null)
+            FETCH_ERROR="${FETCH_ERROR:-curl exit $rc}"
+            return 1
+        fi
+        code="${out%% *}"; location="${out#* }"
+        case "$code" in
+            301|302|303|307|308) ;;
+            404) return 4 ;;
+            *) FETCH_ERROR="HTTP $code from $BASE_URL/latest"; return 1 ;;
+        esac
+        case "$location" in
+            "$BASE_URL"/tag/*) tag="${location#"$BASE_URL"/tag/}" ;;
+            *) return 4 ;;
+        esac
+        grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "$tag" || { FETCH_ERROR="the latest release has tag '$tag', not vX.Y.Z"; return 1; }
+        echo "$tag"
+    }
+
+    # Takes <install dir>/.Blitz.app.lock (mkdir is atomic) and records this
+    # script's pid in it. A lock whose pid no longer runs, or older than one
+    # hour, is stale and taken over; one held by a running install stops this one.
+    take_lock() {
+        local lock="$1" pid age attempt
+        for attempt in 1 2 3; do
+            if mkdir "$lock" 2>/dev/null; then
+                INSTALL_LOCK="$lock"
+                echo "$$" > "$lock/pid" || die "could not write $lock/pid."
+                return 0
+            fi
+            [ -d "$lock" ] && [ ! -L "$lock" ] || die "$lock exists and is not a folder; remove it and run this again."
+            pid=$(cat "$lock/pid" 2>/dev/null || true)
+            age=$(( $(date +%s) - $(stat -f %m "$lock" 2>/dev/null || date +%s) ))
+            case "$pid" in ""|*[!0-9]*) pid="" ;; esac
+            if [ "$age" -lt 3600 ] && { [ -z "$pid" ] || ps -p "$pid" > /dev/null 2>&1; }; then
+                die "another Blitz install${pid:+ (pid $pid)} is running in $(dirname "$lock"). Try again when it has finished."
+            fi
+            # Stale. Re-read just before removing, so a lock another install
+            # took over in the meantime is left alone.
+            [ "$(cat "$lock/pid" 2>/dev/null || true)" = "$pid" ] || continue
+            info "Taking over a stale install lock${pid:+ (pid $pid)}."
+            rm -rf "${lock:?}"
+        done
+        die "could not take the install lock $lock."
     }
 
     # ---------------------------------------------------------- uninstall
@@ -253,17 +357,10 @@ EOF
     major="${macos%%.*}"
     [ "$major" -ge 14 ] 2>/dev/null || die "Blitz needs macOS 14 or later; this Mac has macOS $macos."
 
-    local arch asset
-    arch=$(uname -m)
-    if [ "$arch" = "x86_64" ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
-        arch="arm64"  # A Rosetta shell on Apple silicon.
-    fi
-    case "$arch" in
-        arm64) asset="Blitz.app.zip" ;;
-        x86_64) asset="Blitz-x86_64.app.zip" ;;
-        *) die "unsupported CPU architecture: $arch" ;;
-    esac
-    info "macOS $macos, $arch"
+    # hw.optional.arm64 is 1 on Apple silicon, also in a Rosetta shell (where uname -m says x86_64).
+    [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ] || die "Blitz needs a Mac with Apple silicon."
+    local asset="Blitz.app.zip"
+    info "macOS $macos, Apple silicon"
 
     local tool
     for tool in curl ditto shasum codesign osascript pgrep; do
@@ -277,9 +374,6 @@ EOF
         */CommandLineTools*) warn "only the Command Line Tools are selected ($devdir). Simulators need full Xcode 16 or later; after installing it, run: sudo xcode-select -s /Applications/Xcode.app" ;;
         *) info "Xcode: $devdir" ;;
     esac
-    if [ "$arch" = "x86_64" ]; then
-        info "Intel Mac: simulator taps and swipes do not work with Xcode 27 (idb companion v1.1.8)."
-    fi
 
     # ---------------------------------------------------------- destination
     local install_dir="${BLITZ_INSTALL_DIR:-/Applications}"
@@ -294,9 +388,11 @@ EOF
     fi
     local dest="$install_dir/Blitz.app"
     INSTALL_DEST="$dest"
+    take_lock "$install_dir/.Blitz.app.lock"
 
     # Leftovers of an install that was killed between its two moves. Literal
     # names in the install folder only; skipped while their install still runs.
+    # (The lock, .Blitz.app.lock, is handled by take_lock above.)
     local leftover leftover_pid
     for leftover in "$install_dir"/.Blitz.app.installing.* "$install_dir"/.Blitz.app.old.*; do
         [ -e "$leftover" ] || continue
@@ -351,27 +447,35 @@ EOF
     work=$(mktemp -d "${TMPDIR:-/tmp}/blitz-install.XXXXXX")
     INSTALL_WORK="$work"
 
-    local base what
-    if [ -n "$opt_version" ]; then
-        base="$BASE_URL/download/$opt_version"; what="release $opt_version"
-    else
-        base="$BASE_URL/latest/download"; what="the latest release"
+    # Both files come from one tag: two requests to latest/download could
+    # straddle a new release and pair one release's zip with another's sums.
+    local rc=0
+    if [ -z "$opt_version" ]; then
+        step "Finding the latest release"
+        opt_version=$(resolve_latest_tag) || rc=$?
+        if [ "$rc" = 4 ]; then
+            die "$REPO has no published release with downloads yet. Build Blitz from source instead: $README_URL"
+        elif [ "$rc" != 0 ]; then
+            die "could not find the latest release ($FETCH_ERROR). Check your connection and try again."
+        fi
+        info "Latest release: $opt_version"
     fi
+    local base="$BASE_URL/download/$opt_version" what="release $opt_version"
 
     step "Downloading $asset from $what"
-    local rc=0
+    rc=0
     fetch "$base/SHA256SUMS.txt" "$work/SHA256SUMS.txt" || rc=$?
     if [ "$rc" = 4 ]; then
-        die "$REPO has no published release${opt_version:+ $opt_version} with downloads yet. Build Blitz from source instead: $README_URL"
+        die "$REPO has no published release $opt_version with downloads. Build Blitz from source instead: $README_URL"
     elif [ "$rc" != 0 ]; then
-        die "could not download SHA256SUMS.txt from $base. Check your connection and try again."
+        die "could not download SHA256SUMS.txt from $base ($FETCH_ERROR). Check your connection and try again."
     fi
     rc=0
     fetch "$base/$asset" "$work/$asset" || rc=$?
     if [ "$rc" = 4 ]; then
         die "$what has no $asset. Build Blitz from source instead: $README_URL"
     elif [ "$rc" != 0 ]; then
-        die "could not download $asset from $base. Check your connection and try again."
+        die "could not download $asset from $base ($FETCH_ERROR). Nothing was installed. Check your connection and try again."
     fi
 
     step "Checking the download"
@@ -415,14 +519,17 @@ EOF
         quit_app "$dest" || die "Blitz is still running from $dest and did not quit. Quit it and run this again. Nothing was changed."
     fi
 
-    # On failure or interrupt from here on, cleanup() puts the previous app back.
+    # On failure or interrupt from here on, cleanup() puts the previous app back
+    # unless the new one is in place.
     if [ -e "$dest" ]; then
         INSTALL_OLD="$old"
-        mv "$dest" "$old" || { INSTALL_OLD=""; die "could not move the existing $dest aside. Nothing was changed."; }
+        mv "$dest" "$old" || die "could not move the existing $dest aside."
     fi
-    mv "$staging" "$dest" || die "could not move Blitz.app into place; the previous app is put back."
+    # Moving onto an existing folder would put the new app inside it.
+    [ ! -e "$dest" ] || die "$dest appeared while installing; another program changed it."
+    INSTALL_MOVING=1
+    mv "$staging" "$dest" || die "could not move Blitz.app into place."
     INSTALL_STAGING=""
-    INSTALL_SWAPPED=1
     if [ -n "$INSTALL_OLD" ]; then
         rm -rf "${old:?}" 2>/dev/null || warn "could not delete the previous app at $old; remove it yourself."
         INSTALL_OLD=""
@@ -442,14 +549,21 @@ EOF
 
     # ---------------------------------------------------------- setup
     local setup_ok=1
-    local setup="${BLITZ_SETUP_SCRIPT:-$dest/Contents/Resources/pkg-scripts/postinstall}"
-    local setup_cmd="bash \"$dest/Contents/Resources/pkg-scripts/postinstall\" --no-launch"
+    # Releases made before the setup script moved (installed with --version) have
+    # it at Contents/Resources/pkg-scripts/postinstall, which needs --no-launch
+    # so that it does not quit Blitz and open /Applications/Blitz.app.
+    local setup_rel="Contents/Resources/setup/setup.sh" setup_args=""
+    if [ ! -f "$dest/$setup_rel" ]; then
+        setup_rel="Contents/Resources/pkg-scripts/postinstall"; setup_args="--no-launch"
+    fi
+    local setup="${BLITZ_SETUP_SCRIPT:-$dest/$setup_rel}"
+    local setup_cmd="bash \"$dest/$setup_rel\"${setup_args:+ $setup_args}"
     if [ "$opt_skip_setup" = 1 ]; then
         setup_ok=2
     else
         step "Setting up simulator tools in $BLITZ_DATA (Python + fb-idb, idb companion)"
         info "This downloads about 60 MB the first time and can take a few minutes."
-        if ! env BLITZ_SETUP_NO_LAUNCH=1 bash "$setup" --no-launch < /dev/null; then
+        if ! bash "$setup" $setup_args < /dev/null; then
             setup_ok=0
         fi
     fi
@@ -462,7 +576,7 @@ EOF
         1) info "Simulator tools: $BLITZ_DATA" ;;
         2) info "Setup skipped. Run it later with: $setup_cmd" ;;
         0)
-            warn "Blitz is installed, but the setup script did not finish. Simulator taps and swipes need it."
+            warn "Blitz $new_version is installed, but the simulator tools setup did not finish (see the setup errors above). Simulator taps, swipes and typing need it."
             info "Details: ${BLITZ_HOME:-$HOME/Library/Logs/Blitz}/install.log. Run it again with: $setup_cmd" ;;
     esac
     echo

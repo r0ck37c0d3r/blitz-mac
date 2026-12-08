@@ -30,10 +30,7 @@ private struct InstallerFixture {
     func release(version: String = "9.9.9", sha256: String? = nil) -> ASCCLIRelease {
         ASCCLIRelease(
             version: version,
-            assets: [
-                .arm64: .init(url: URL(string: "https://example.invalid/asc_arm64")!, sha256: sha256 ?? payloadSHA256),
-                .amd64: .init(url: URL(string: "https://example.invalid/asc_amd64")!, sha256: sha256 ?? payloadSHA256),
-            ]
+            asset: .init(url: URL(string: "https://example.invalid/asc_arm64")!, sha256: sha256 ?? payloadSHA256)
         )
     }
 
@@ -48,7 +45,6 @@ private struct InstallerFixture {
         return ASCCLIInstaller(
             blitzRoot: root,
             release: release,
-            architecture: .arm64,
             download: { _, destination in
                 await counter.increment()
                 if downloadDelay > 0 { try await Task.sleep(nanoseconds: downloadDelay) }
@@ -198,16 +194,14 @@ private struct InstallerFixture {
     #expect(await fixture.counter.count == 1)
 }
 
-@Test func ascCLIPinnedReleaseHasBothArchitectures() {
+@Test func ascCLIPinnedReleaseIsTheArm64Binary() {
     let pinned = ASCCLIRelease.pinned
-    for architecture in [ASCCLIRelease.Architecture.arm64, .amd64] {
-        let asset = pinned.assets[architecture]
-        #expect(asset?.url.scheme == "https")
-        #expect(asset?.url.host == "github.com")
-        #expect(asset?.url.path.contains("/rorkai/App-Store-Connect-CLI/releases/download/\(pinned.version)/") == true)
-        #expect(asset?.url.lastPathComponent == "asc_\(pinned.version)_macOS_\(architecture.rawValue)")
-        #expect(asset?.sha256.count == 64)
-    }
+    let asset = pinned.asset
+    #expect(asset.url.scheme == "https")
+    #expect(asset.url.host == "github.com")
+    #expect(asset.url.path.contains("/rorkai/App-Store-Connect-CLI/releases/download/\(pinned.version)/"))
+    #expect(asset.url.lastPathComponent == "asc_\(pinned.version)_macOS_arm64")
+    #expect(asset.sha256.count == 64)
 }
 
 @Test func ascCLIRunDropsCredentialOverridesFromEnvironment() {
@@ -276,4 +270,22 @@ func ascCLIInstallerLiveDownload() async throws {
     #expect(configuration.timeoutIntervalForResource == ASCCLIInstaller.downloadResourceTimeout)
     #expect(ASCCLIInstaller.downloadResourceTimeout <= 5 * 60)
     #expect(configuration.timeoutIntervalForRequest == ASCCLIInstaller.downloadIdleTimeout)
+}
+
+@Test func ascCLIInstallerKeepsRecentStagingFilesOfAnotherDownload() async throws {
+    let fixture = try InstallerFixture()
+    defer { fixture.cleanup() }
+    try fixture.installOld()
+    let fm = FileManager.default
+    let recent = fixture.binDirectory.appendingPathComponent(ASCCLIInstaller.stagingPrefix + "other-app")
+    let stale = fixture.binDirectory.appendingPathComponent(ASCCLIInstaller.stagingPrefix + "killed-run")
+    try Data("partial".utf8).write(to: recent)
+    try Data("partial".utf8).write(to: stale)
+    let old = Date().addingTimeInterval(-ASCCLIInstaller.staleStagingAge - 60)
+    try fm.setAttributes([.modificationDate: old], ofItemAtPath: stale.path)
+
+    let outcome = await fixture.installer(release: fixture.release()).ensureInstalled()
+
+    #expect(outcome == .installed(version: "9.9.9"))
+    #expect(fixture.stagingFiles() == [recent.lastPathComponent])
 }

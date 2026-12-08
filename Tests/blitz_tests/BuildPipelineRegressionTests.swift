@@ -117,3 +117,19 @@ import Testing
     let passout = try #require(arguments.firstIndex(of: "-passout"))
     #expect(arguments[passout + 1] == "env:\(BuildPipelineService.p12PasswordEnvironmentKey)")
 }
+
+@Test func keychainImportErrorDropsTheCommandLineWithThePassword() {
+    let password = "0123abcd" + String(repeating: "f", count: 56)
+    let command = "security import /tmp/x.p12 -k login.keychain-db -P \(password) -T /usr/bin/codesign"
+    let failures: [Error] = [
+        ProcessRunner.ProcessError(command: command, exitCode: 1, stderr: "bad password \(password)\n"),
+        ProcessRunner.TimeoutError(command: command, seconds: 30),
+        NSError(domain: "x", code: 1, userInfo: [NSLocalizedDescriptionKey: command]),
+    ]
+    for failure in failures {
+        let text = BuildPipelineService.keychainImportError(from: failure, password: password).localizedDescription
+        #expect(!text.contains(password), "\(text)")
+        #expect(!text.contains("-P"), "\(text)")
+        #expect(text.contains("keychain"))
+    }
+}

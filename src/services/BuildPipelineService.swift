@@ -481,13 +481,19 @@ actor BuildPipelineService {
 
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: p12URL.path)
 
-            // Import to keychain
-            try await ProcessRunner.run("security", arguments: [
-                "import", p12URL.path, "-k",
-                fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Keychains/login.keychain-db").path,
-                "-P", p12Pass, "-T", "/usr/bin/codesign",
-                "-T", "/usr/bin/security"
-            ], timeout: 30)
+            // Import to keychain. ProcessRunner's errors quote the whole command line,
+            // password included, so they are replaced before they can reach the UI,
+            // a log or an MCP reply.
+            do {
+                try await ProcessRunner.run("security", arguments: [
+                    "import", p12URL.path, "-k",
+                    fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Keychains/login.keychain-db").path,
+                    "-P", p12Pass, "-T", "/usr/bin/codesign",
+                    "-T", "/usr/bin/security"
+                ], timeout: 30)
+            } catch {
+                throw Self.keychainImportError(from: error, password: p12Pass)
+            }
             emit("Imported \(certType) certificate to keychain")
         }
 
@@ -495,6 +501,25 @@ actor BuildPipelineService {
     }
 
     static let p12PasswordEnvironmentKey = "BLITZ_P12_PASSWORD"
+
+    /// A `security import` failure without the command line (it holds the p12
+    /// password): exit code and stderr, or the timeout; the password is also
+    /// removed from stderr.
+    static func keychainImportError(from error: Error, password: String) -> Error {
+        let message: String
+        switch error {
+        case let failure as ProcessRunner.ProcessError:
+            let stderr = failure.stderr.replacingOccurrences(of: password, with: "<password>")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            message = "Importing the signing certificate into the keychain failed (security exit code \(failure.exitCode))"
+                + (stderr.isEmpty ? "." : ": \(stderr)")
+        case let timeout as ProcessRunner.TimeoutError:
+            message = "Importing the signing certificate into the keychain did not finish within \(Int(timeout.seconds.rounded())) s."
+        default:
+            message = "Importing the signing certificate into the keychain failed."
+        }
+        return NSError(domain: "BuildPipelineService", code: 2, userInfo: [NSLocalizedDescriptionKey: message])
+    }
 
     /// 32 random bytes as hex, new for every certificate import.
     static func makeP12Password() throws -> String {
@@ -743,7 +768,7 @@ actor BuildPipelineService {
                 "-list",
                 useWorkspace ? "-workspace" : "-project",
                 buildTarget
-            ], currentDirectory: xcodeDir, timeout: 30)
+            ], currentDirectory: xcodeDir, timeout: 600)  // resolves Swift packages first on a fresh clone
             // Parse first scheme from output
             let lines = listOutput.components(separatedBy: "\n")
             var inSchemes = false

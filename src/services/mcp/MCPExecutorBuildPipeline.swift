@@ -396,7 +396,9 @@ extension MCPExecutor {
             guard isIPA else { throw NSError(domain: "skip", code: 0) }
             let plistXML = try await ProcessRunner.run(
                 "/bin/bash",
-                arguments: ["-c", "unzip -p '\(ipaPath)' 'Payload/*.app/Info.plist' | plutil -convert xml1 -o - -"]
+                // The path goes in as $1, never into the script text.
+                arguments: ["-c", "unzip -p \"$1\" 'Payload/*.app/Info.plist' | plutil -convert xml1 -o - -", "bash", ipaPath],
+                timeout: 60
             )
             artifactMetadata = Self.artifactMetadata(fromPlistXML: plistXML)
 

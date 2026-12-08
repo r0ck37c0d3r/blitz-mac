@@ -154,7 +154,7 @@ struct ContentView: View {
         }
         .task {
             await appState.projectManager.loadProjects()
-            await appState.autoUpdate.checkForUpdate()
+            await appState.autoUpdate.checkAtLaunch()
 
             // Load any stored ASC credentials up front so the Dashboard can render
             // all ASC apps instantly on the first main-window paint, even when
@@ -293,7 +293,11 @@ struct ContentView: View {
         .sheet(isPresented: appleIDLoginBinding, onDismiss: {
             appState.ascManager.cancelPendingWebAuth()
         }) {
-            AppleIDLoginSheet { session in
+            AppleIDLoginSheet(
+                startsWithNotice: appState.ascManager.appleIDLoginShowsNotice,
+                onAllow: { appState.ascManager.allowWebSessionFromNotice() },
+                onNotNow: { appState.ascManager.declineWebSessionNotice() }
+            ) { session in
                 appState.ascManager.setIrisSession(session)
                 Task { await appState.ascManager.fetchRejectionFeedback(force: true) }
             }

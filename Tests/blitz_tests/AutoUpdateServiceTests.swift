@@ -13,20 +13,18 @@ import Testing
         "https://example.com/r0ck37c0d3r/blitz-mac/releases/download/v1.0.0/Blitz.app.zip"))
 }
 
-@Test func testUpdateAssetSelectionSkipsUntrustedAndPkgAndPicksThisArchitecture() {
+@Test func testUpdateAssetSelectionPicksTheTrustedAppZipOnly() {
     let base = "https://github.com/r0ck37c0d3r/blitz-mac/releases/download/v1.0.0/"
     let assets: [[String: Any]] = [
-        ["name": "Blitz-x86_64.app.zip", "browser_download_url": base + "Blitz-x86_64.app.zip"],
+        ["name": "Blitz-debug.app.zip", "browser_download_url": base + "Blitz-debug.app.zip"],
         ["name": "Blitz.app.zip", "browser_download_url": "https://evil.example/Blitz.app.zip"],
         ["name": "Blitz.app.zip", "browser_download_url": base + "Blitz.app.zip"],
         ["name": "Blitz-1.0.0.pkg", "browser_download_url": base + "Blitz-1.0.0.pkg"],
     ]
     let selected = AutoUpdateManager.selectAsset(from: assets)
-    #if arch(x86_64)
-    #expect(selected?.filename == "Blitz-x86_64.app.zip")
-    #else
     #expect(selected?.url == base + "Blitz.app.zip")
-    #endif
+    #expect(selected?.filename == "Blitz.app.zip")
+    #expect(AutoUpdateManager.selectAsset(from: [assets[0]]) == nil)
     #expect(AutoUpdateManager.selectAsset(from: [assets[1]]) == nil)
     // A release with only a pkg offers nothing: the updater never installs a pkg.
     #expect(AutoUpdateManager.selectAsset(from: [assets[3]]) == nil)
@@ -103,17 +101,36 @@ private func makeApp(in root: URL, folder: String, name: String = "Blitz.app", i
     let invocation = AutoUpdateManager.installerInvocation(
         version: "1.2.3",
         installDirectory: URL(fileURLWithPath: "/Users/someone/Applications"),
-        environment: ["HOME": "/Users/someone", "BLITZ_HOME": "/tmp/x", "BLITZ_RELEASE_BASE_URL": "file:///tmp",
-                      "BLITZ_SETUP_SCRIPT": "/tmp/s", "BLITZ_SETUP_NO_LAUNCH": "1", "PATH": "/opt/evil"]
+        appPID: 4242,
+        environment: ["HOME": "/Users/someone", "USER": "someone", "TMPDIR": "/var/folders/x/T/",
+                      "BLITZ_HOME": "/tmp/x", "BLITZ_RELEASE_BASE_URL": "file:///tmp",
+                      "BLITZ_SETUP_SCRIPT": "/tmp/s", "BLITZ_SETUP_NO_LAUNCH": "1", "PATH": "/opt/evil",
+                      "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib", "BASH_ENV": "/tmp/evil.sh"]
     )
     #expect(invocation.arguments == ["--version", "v1.2.3", "--open"])
-    #expect(invocation.environment["BLITZ_INSTALL_DIR"] == "/Users/someone/Applications")
-    #expect(invocation.environment["BLITZ_UPDATE_CONTEXT"] == "auto-update")
-    #expect(invocation.environment["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
-    #expect(invocation.environment["HOME"] == "/Users/someone")
-    for key in ["BLITZ_HOME", "BLITZ_RELEASE_BASE_URL", "BLITZ_SETUP_SCRIPT", "BLITZ_SETUP_NO_LAUNCH"] {
-        #expect(invocation.environment[key] == nil)
-    }
+    #expect(invocation.environment == [
+        "HOME": "/Users/someone",
+        "USER": "someone",
+        "TMPDIR": "/var/folders/x/T/",
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+        "BLITZ_INSTALL_DIR": "/Users/someone/Applications",
+        "BLITZ_APP_PID": "4242",
+        "BLITZ_UPDATE_CONTEXT": "auto-update",
+    ])
+}
+
+@Test func testFailedUpdateIsReportedOnlyForANewerVersionWithAnError() {
+    let header = "=== Blitz update 1.0.36 -> 1.0.37, 2026-12-08 10:00:00 +0000 ==="
+    let failed = header + "\n==> Checking this Mac\nError: could not download Blitz.app.zip (curl: (28) timeout). Nothing was installed.\n"
+    let result = AutoUpdateManager.failedUpdate(inLog: failed, currentVersion: "1.0.36")
+    #expect(result?.header == header)
+    #expect(result?.version == "1.0.37")
+    #expect(result?.message == "could not download Blitz.app.zip (curl: (28) timeout). Nothing was installed.")
+    // The new version runs: the update went through.
+    #expect(AutoUpdateManager.failedUpdate(inLog: failed, currentVersion: "1.0.37") == nil)
+    // No Error: line (a setup failure prints only warnings).
+    #expect(AutoUpdateManager.failedUpdate(inLog: header + "\nWarning: setup did not finish\n", currentVersion: "1.0.36") == nil)
+    #expect(AutoUpdateManager.failedUpdate(inLog: "", currentVersion: "1.0.36") == nil)
 }
 
 @Test func testInstallerLogFollowing() {

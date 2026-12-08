@@ -21,6 +21,7 @@ extension MCPExecutor {
             if let udid = appState.simulatorManager.bootedDeviceId {
                 result["bootedSimulator"] = udid
             }
+            result["appleWebSession"] = appState.ascManager.appleWebSessionStatus
             return result
         }
         return mcpJSON(state)

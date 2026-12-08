@@ -22,13 +22,28 @@ final class SimulatorManager {
                     lastBootedAt: device.lastBootedAt
                 )
             }
-            // Only auto-select a booted device if it's supported
-            bootedDeviceId = simulators.first(where: {
-                $0.isBooted && SimulatorConfigDatabase.isSupported($0.name)
-            })?.udid
+            bootedDeviceId = Self.resolveSelection(current: bootedDeviceId, simulators: simulators)
         } catch {
             print("Failed to load simulators: \(error)")
         }
+    }
+
+    /// The device to keep selected after the list is refreshed: the current
+    /// selection while it is still booted (whatever its name); otherwise a
+    /// booted device, preferring one whose model Blitz has a config for; nil if
+    /// none is booted.
+    nonisolated static func resolveSelection(current: String?, simulators: [SimulatorInfo]) -> String? {
+        if let current, simulators.contains(where: { $0.udid == current && $0.isBooted }) {
+            return current
+        }
+        let booted = simulators.filter(\.isBooted)
+        return (booted.first(where: { SimulatorConfigDatabase.isSupported($0.name) }) ?? booted.first)?.udid
+    }
+
+    /// The selected simulator, when it is in the list.
+    var selectedSimulator: SimulatorInfo? {
+        guard let bootedDeviceId else { return nil }
+        return simulators.first(where: { $0.udid == bootedDeviceId })
     }
 
     /// Boot a simulator if none is currently running. Called when a project opens.
@@ -36,10 +51,8 @@ final class SimulatorManager {
     func bootIfNeeded() async {
         await loadSimulators()
 
-        // If a supported device is already booted, keep it
-        if let bootedId = bootedDeviceId,
-           let booted = simulators.first(where: { $0.udid == bootedId }),
-           SimulatorConfigDatabase.isSupported(booted.name) { return }
+        // A booted device is already selected: keep it rather than boot another.
+        if bootedDeviceId != nil { return }
 
         // Otherwise pick a supported device to boot (prefer shutdown ones to avoid conflicts)
         guard let target = simulators.first(where: {

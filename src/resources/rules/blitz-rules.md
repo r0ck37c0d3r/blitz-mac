@@ -65,6 +65,14 @@ Both MCP tools and `asc` CLI share the same App Store Connect API key credential
 
 If `asc` is not on PATH, add it: `export PATH="$HOME/.blitz/bin:$PATH"`
 
+### Apple ID web session
+
+Some tasks use the user's Apple ID web session against Apple's internal App Store Connect endpoints, which are not part of the official API: the skills `asc-app-create-ui`, `asc-iap-attach` and `asc-team-key-create` (they read `~/.blitz/asc-agent/web-session.json`), and `asc web ...` CLI commands (for example in `asc-privacy-nutrition-labels`), which keep their own login that Blitz does not control.
+
+- These are available only when the user has turned on Apple ID web session features in Blitz. `app_get_state` reports it in `appleWebSession` (`allowed`, `signedIn`).
+- To get a session, call `asc_web_auth`. If the features are off, it shows the user the choice; with a session already stored it returns at once. After a 401, call it with `forceLogin: true`.
+- If the features are off or the user declines (`declined: true`), tell the user and stop. Never work around it: no other cookies, no browser automation, no other route to these endpoints.
+
 ## Testing workflow
 
 After making code changes:

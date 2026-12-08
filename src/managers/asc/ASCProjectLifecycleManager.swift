@@ -355,6 +355,8 @@ extension ASCManager {
         app = nil
         isLoadingCredentials = false
         credentialsError = nil
+        appLookupError = nil
+        projectSupportsIPad = nil
         isLoadingApp = false
         appStoreVersions = []
         localizations = []

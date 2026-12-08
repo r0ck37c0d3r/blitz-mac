@@ -190,8 +190,10 @@ actor MCPExecutor {
 
     // MARK: - Approval Flow
 
-    /// An unanswered approval alert is denied after this long.
-    static let approvalTimeoutSeconds: TimeInterval = 300
+    /// An unanswered approval alert is denied after this long. Kept well under
+    /// the helper's 300 s response timeout (`BlitzMCPTimeouts.defaultResponse`),
+    /// so an approval at the last moment still reaches the agent as a result.
+    static let approvalTimeoutSeconds: TimeInterval = 240
 
     private func requestApproval(_ request: ApprovalRequest) async -> Bool {
         let result = await MainActor.run { () -> (approved: Bool, approveAll: Bool) in
@@ -311,7 +313,7 @@ actor MCPExecutor {
         case "asc_set_app_price":
             return try await executeASCSetAppPrice(arguments)
         case "asc_web_auth":
-            return await executeASCWebAuth()
+            return await executeASCWebAuth(arguments)
         case "asc_confirm_created_app":
             return await executeASCConfirmCreatedApp(arguments)
 

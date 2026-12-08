@@ -144,12 +144,14 @@ extension MCPExecutor {
     func executeSimulatorListDevices() async -> [String: Any] {
         await appState.simulatorManager.loadSimulators()
         let devices = await MainActor.run {
-            appState.simulatorManager.simulators.map { sim -> [String: Any] in
+            let selected = appState.simulatorManager.bootedDeviceId
+            return appState.simulatorManager.simulators.map { sim -> [String: Any] in
                 [
                     "udid": sim.udid,
                     "name": sim.name,
                     "state": sim.state,
-                    "isBooted": sim.isBooted
+                    "isBooted": sim.isBooted,
+                    "isSelected": sim.udid == selected
                 ]
             }
         }
@@ -157,16 +159,45 @@ extension MCPExecutor {
     }
 
     func executeSimulatorSelectDevice(_ args: [String: Any]) async throws -> [String: Any] {
-        guard let udid = args["udid"] as? String else {
+        guard let given = (args["udid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !given.isEmpty else {
             throw MCPServerService.MCPError.invalidToolArgs
         }
+        guard let udid = Self.normalizedSimulatorUDID(given) else {
+            return simulatorToolError("\(given) is not a simulator udid. Call simulator_list_devices for the list.")
+        }
 
-        let service = SimulatorService()
-        try await service.boot(udid: udid)
+        await appState.simulatorManager.loadSimulators()
+        let known = await MainActor.run { appState.simulatorManager.simulators.first(where: { $0.udid == udid }) }
+        guard let known else {
+            return simulatorToolError("No available simulator has udid \(udid). Call simulator_list_devices for the list.")
+        }
+
+        // Booting does not depend on a simulator window app (Xcode 27 has none).
+        if !known.isBooted {
+            do {
+                try await SimulatorService().boot(udid: udid)
+            } catch {
+                return simulatorToolError("Could not boot \(known.name) (\(udid)): \(error.localizedDescription)")
+            }
+        }
         await MainActor.run { appState.simulatorManager.bootedDeviceId = udid }
         await appState.simulatorManager.loadSimulators()
 
-        return mcpText("Booted simulator: \(udid)")
+        // Report what is actually stored, which differs if the device did not boot.
+        let stored = await MainActor.run { () -> (udid: String?, name: String?, booted: Bool) in
+            let selected = appState.simulatorManager.selectedSimulator
+            return (appState.simulatorManager.bootedDeviceId, selected?.name, selected?.isBooted ?? false)
+        }
+        guard stored.udid == udid, stored.booted else {
+            let current = stored.udid.map { "\(stored.name ?? "unknown") (\($0))" } ?? "none"
+            return simulatorToolError("\(known.name) (\(udid)) did not finish booting, so it is not selected. Selected simulator: \(current).")
+        }
+        return mcpText("Selected simulator: \(stored.name ?? known.name) (\(udid)), booted.")
+    }
+
+    private func simulatorToolError(_ text: String) -> [String: Any] {
+        ["content": [["type": "text", "text": text]], "isError": true]
     }
 
     // MARK: - Settings Tools

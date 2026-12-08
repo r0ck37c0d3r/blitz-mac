@@ -7,12 +7,20 @@ import Foundation
 /// error text on stderr. Argument errors and unexpected exceptions end the
 /// process instead. `send` waits for that answer, so a failed tap or swipe
 /// surfaces as a thrown error rather than being lost.
+///
+/// Commands are serialised: one is written only after the previous one was
+/// answered, and its timeout starts when it is written, so a command queued
+/// behind a long typing call does not time out while it waits. After a timeout
+/// the session is poisoned: a late answer could otherwise be taken for the next
+/// command's, so it refuses further commands and the shell is terminated.
 final class IDBShellSession: @unchecked Sendable {
     enum Failure: Error, LocalizedError, Equatable {
         case commandFailed(command: String, message: String)
         case shellExited(command: String, status: Int32, message: String)
         case timedOut(command: String, seconds: Double)
         case writeFailed(command: String, message: String)
+        /// The session timed out earlier (or exited) and takes no more commands.
+        case unusable(command: String)
 
         var errorDescription: String? {
             switch self {
@@ -24,6 +32,8 @@ final class IDBShellSession: @unchecked Sendable {
                 return "idb `\(command)` did not answer within \(Int(seconds))s"
             case let .writeFailed(command, message):
                 return "Could not send `\(command)` to idb shell: \(message)"
+            case let .unusable(command):
+                return "idb shell is no longer usable (an earlier command timed out); `\(command)` was not sent"
             }
         }
     }
@@ -44,6 +54,12 @@ final class IDBShellSession: @unchecked Sendable {
     private var stdoutBuffer = Data()
     private var stderrBuffer = Data()
     private var exited = false
+    /// Set when a command timed out; the session takes no more commands.
+    private var poisoned = false
+    /// A command is written and waiting for its answer.
+    private var busy = false
+    /// Commands waiting for their turn, in order.
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     /// Launch `executable arguments...`; arguments must end in `shell --no-prompt ...`.
     init(executable: String, arguments: [String]) throws {
@@ -85,15 +101,30 @@ final class IDBShellSession: @unchecked Sendable {
         return !exited && process.isRunning
     }
 
-    /// Send one command and wait for its `SUCCESS=` answer.
+    /// Running and not poisoned: safe to send another command.
+    var isUsable: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return !exited && !poisoned && process.isRunning
+    }
+
+    /// Send one command and wait for its `SUCCESS=` answer. Waits for earlier
+    /// commands first; `timeout` counts from when this command is written.
     func send(_ command: String, timeout: Double) async throws {
+        await acquireTurn()
+        defer { releaseTurn() }
+
+        if lock.withLock({ poisoned }) {
+            throw Failure.unusable(command: command)
+        }
+
         let id: UInt64 = lock.withLock { nextID += 1; return nextID }
         let timeoutTask = Task { [weak self] in
             try await Task.sleep(for: .seconds(timeout))
             // If the answer arrived just in time there is nothing to fail and
             // the shell is healthy. Otherwise answers can no longer be matched
-            // to commands, so start a fresh shell next time.
-            if self?.fail(id: id, with: .timedOut(command: command, seconds: timeout)) == true {
+            // to commands: poison the session at once (a late answer must not
+            // answer the next command) and stop the shell.
+            if self?.fail(id: id, with: .timedOut(command: command, seconds: timeout), poison: true) == true {
                 self?.terminate()
             }
         }
@@ -101,6 +132,11 @@ final class IDBShellSession: @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
+            if poisoned {
+                lock.unlock()
+                continuation.resume(throwing: Failure.unusable(command: command))
+                return
+            }
             if exited {
                 let message = stderrText()
                 let status = process.terminationStatus
@@ -123,6 +159,35 @@ final class IDBShellSession: @unchecked Sendable {
         if process.isRunning { process.terminate() }
     }
 
+    // MARK: - Turns
+
+    private func acquireTurn() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if busy {
+                waiters.append(continuation)
+                lock.unlock()
+            } else {
+                busy = true
+                lock.unlock()
+                continuation.resume()
+            }
+        }
+    }
+
+    private func releaseTurn() {
+        lock.lock()
+        if waiters.isEmpty {
+            busy = false
+            lock.unlock()
+        } else {
+            // Hand the turn straight to the next command; `busy` stays true.
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.resume()
+        }
+    }
+
     // MARK: - Output handling
 
     private func consumeStdout(_ data: Data) {
@@ -134,7 +199,8 @@ final class IDBShellSession: @unchecked Sendable {
             let lineData = stdoutBuffer[stdoutBuffer.startIndex..<newline]
             stdoutBuffer.removeSubrange(stdoutBuffer.startIndex...newline)
             let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("SUCCESS="), !pending.isEmpty else { continue }
+            // After a timeout, answers cannot be matched to commands any more.
+            guard line.hasPrefix("SUCCESS="), !poisoned, !pending.isEmpty else { continue }
             let request = pending.removeFirst()
             if line == "SUCCESS=1" {
                 succeeded.append(request)
@@ -187,9 +253,10 @@ final class IDBShellSession: @unchecked Sendable {
     /// Fail the request `id` if it is still waiting. Returns false when it
     /// was already answered (or failed) and nothing was done.
     @discardableResult
-    private func fail(id: UInt64, with failure: Failure) -> Bool {
+    private func fail(id: UInt64, with failure: Failure, poison: Bool = false) -> Bool {
         lock.lock()
         guard let index = pending.firstIndex(where: { $0.id == id }) else { lock.unlock(); return false }
+        if poison { poisoned = true }
         let request = pending.remove(at: index)
         lock.unlock()
         request.continuation.resume(throwing: failure)

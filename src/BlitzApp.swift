@@ -4,6 +4,9 @@ final class BlitzAppDelegate: NSObject, NSApplicationDelegate {
     var appState: AppState?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // A write to a pipe or socket whose reader went away must fail with
+        // EPIPE, not kill the app (sockets also set SO_NOSIGPIPE).
+        signal(SIGPIPE, SIG_IGN)
         LogClear()
         Log("launch_log=\(BlitzPaths.launchLogFile.path)")
         AppRelaunchService.shared.clearPendingRestart()
@@ -184,7 +187,11 @@ final class MCPBootstrap {
         Task.detached(priority: .utility) {
             await ASCCLIInstaller.shared.ensureInstalled()
         }
-        try? ShellIntegrationService().sync(enabled: settings.enableASCShellIntegration)
+        do {
+            try ShellIntegrationService().sync(enabled: settings.enableASCShellIntegration)
+        } catch {
+            Log("[ShellIntegration] sync failed: \(error.localizedDescription)")
+        }
     }
 
     private func bundledMCPHelperURL() -> URL? {

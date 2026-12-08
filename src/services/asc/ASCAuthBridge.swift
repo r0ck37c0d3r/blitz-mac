@@ -5,10 +5,16 @@ struct ASCAuthBridge {
 
     let blitzRoot: URL
     let fileManager: FileManager
+    let webSessionConsent: AppleWebSessionConsent
 
-    init(blitzRoot: URL = BlitzPaths.root, fileManager: FileManager = .default) {
+    init(
+        blitzRoot: URL = BlitzPaths.root,
+        fileManager: FileManager = .default,
+        webSessionConsent: AppleWebSessionConsent = .shared
+    ) {
         self.blitzRoot = blitzRoot
         self.fileManager = fileManager
+        self.webSessionConsent = webSessionConsent
     }
 
     var bridgeDirectory: URL {
@@ -94,7 +100,12 @@ struct ASCAuthBridge {
     }
 
     /// Write web session data to a file so CLI scripts can read it without Keychain popups.
+    /// While Apple ID web session features are off, deletes the file instead.
     func syncWebSession(_ data: Data) throws {
+        guard webSessionConsent.isAllowed else {
+            removeWebSession()
+            return
+        }
         try ensureBridgeDirectory()
         try PrivateFile.write(data, to: webSessionURL)
     }

@@ -18,14 +18,16 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
 TAG="${1:-}"
+# Downloads go to a temporary folder, removed on exit; the local checksums are kept.
 VERIFY_DIR=$(mktemp -d)
+trap 'rm -rf "${VERIFY_DIR:?}"' EXIT
 
 echo "==> Building from source (release, ad-hoc signed)..."
 swift build -c release
 APPLE_SIGNING_IDENTITY="-" bash scripts/bundle.sh release 2>/dev/null
 
 echo "==> Generating checksums from local build..."
-LOCAL_CHECKSUMS="$VERIFY_DIR/local-checksums.txt"
+LOCAL_CHECKSUMS="$ROOT_DIR/.build/verify-build-checksums.txt"
 
 # Checksum the main executable
 shasum -a 256 .build/Blitz.app/Contents/MacOS/Blitz > "$LOCAL_CHECKSUMS"
@@ -39,8 +41,8 @@ cat "$LOCAL_CHECKSUMS"
 
 if [ -n "$TAG" ]; then
     echo ""
-    echo "==> Downloading the $TAG release for this Mac..."
-    if [ "$(uname -m)" = "arm64" ]; then ASSET="Blitz.app.zip"; else ASSET="Blitz-x86_64.app.zip"; fi
+    echo "==> Downloading the $TAG release..."
+    ASSET="Blitz.app.zip"
     BASE="https://github.com/r0ck37c0d3r/blitz-mac/releases/download/$TAG"
     if curl -fsSL "$BASE/$ASSET" -o "$VERIFY_DIR/$ASSET" && curl -fsSL "$BASE/SHA256SUMS.txt" -o "$VERIFY_DIR/SHA256SUMS.txt"; then
         (cd "$VERIFY_DIR" && shasum -a 256 -c SHA256SUMS.txt --ignore-missing)
@@ -73,5 +75,3 @@ echo "To compare manually against a downloaded Blitz.app.zip:"
 echo "  ditto -x -k Blitz.app.zip /tmp/blitz-release"
 echo "  shasum -a 256 /tmp/blitz-release/Blitz.app/Contents/MacOS/Blitz"
 echo "  # Compare against the checksum above"
-
-rm -rf "$VERIFY_DIR"

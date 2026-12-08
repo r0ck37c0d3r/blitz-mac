@@ -9,6 +9,7 @@ struct SimulatorView: View {
     private var stream: SimulatorStreamManager { appState.simulatorStream }
     private var deviceInteraction: DeviceInteractionService { appState.deviceInteraction }
     @State private var keyMonitor: Any?
+    @State private var keyForwarder: SimulatorKeyForwarder?
 
     /// Get the device config for the currently booted simulator
     private var deviceConfig: SimulatorDeviceConfig {
@@ -95,9 +96,11 @@ struct SimulatorView: View {
                         .padding(.horizontal, 40)
 
                     HStack(spacing: 12) {
-                        Button("Open System Settings") {
-                            AppRelaunchService.shared.prepareForScreenRecordingPermissionRestart()
-                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                        if stream.errorNeedsScreenRecording {
+                            Button("Open System Settings") {
+                                AppRelaunchService.shared.prepareForScreenRecordingPermissionRestart()
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+                            }
                         }
                         Button("Retry") {
                             Task {
@@ -237,6 +240,8 @@ struct SimulatorView: View {
 
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
+        let forwarder = SimulatorKeyForwarder(interaction: deviceInteraction)
+        keyForwarder = forwarder
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [self] event in
             // Only capture when simulator is streaming and this tab is active
             guard stream.isCapturing,
@@ -256,13 +261,13 @@ struct SimulatorView: View {
                 return event
             }
 
-            let interaction = deviceInteraction
+            // One serial path keeps fast typing in order. Keys idb cannot send
+            // (non-ASCII characters) are not consumed, so macOS handles them.
             if let hidCode = Self.hidKeycodes[event.keyCode] {
-                Task { _ = try? await interaction.execute(.key(.keycode(hidCode)), udid: udid) }
+                forwarder.send(.hid(hidCode), udid: udid)
                 return nil // consumed
-            } else if let chars = event.characters, !chars.isEmpty,
-                      chars.unicodeScalars.allSatisfy({ !$0.properties.isNoncharacterCodePoint && $0.value >= 0x20 }) {
-                Task { _ = try? await interaction.execute(.inputText(chars), udid: udid) }
+            } else if let key = SimulatorKeyForwarder.key(forCharacters: event.characters) {
+                forwarder.send(key, udid: udid)
                 return nil // consumed
             }
 
@@ -292,6 +297,7 @@ struct SimulatorView: View {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
             keyMonitor = nil
+            keyForwarder = nil
         }
     }
 }

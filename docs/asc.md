@@ -18,15 +18,54 @@ for the CLI into `~/.blitz/asc-agent/config.json` and
 `PrivateFile` (0600 files, 0700 folders).
 
 The Apple ID web session (the cookies from signing in to App Store Connect in
-Blitz, used for the internal iris API) lives in the Keychain, and
-`ASCAuthBridge.syncWebSession` also mirrors it to
-`~/.blitz/asc-agent/web-session.json` (0600) so skill scripts such as
-`asc-app-create-ui` can use it without a Keychain prompt. That file is a live
-login: any process running as the user can read it and act on App Store Connect
-as that Apple ID until the session expires or the user signs out in Blitz
-(which deletes it). `IrisService` sends those cookies only to
-`https://appstoreconnect.apple.com/iris/...`; it checks every `links.next` and
-redirect URL (`IrisService.validatedURL`).
+Blitz) is used for Apple's internal iris endpoints, which are not part of the
+official API: App Review messages in the app, attached-purchase checks in
+submission readiness, and the bundled skills `asc-app-create-ui`,
+`asc-iap-attach` and `asc-team-key-create`.
+
+**Consent.** Nothing uses the session unless the user turned on Apple ID web
+session features: `appleWebSessionAllowed` in `~/.blitz/settings.json`
+(`SettingsService`), off when the key is absent, so users from older versions
+start off. `AppleWebSessionConsent.shared` mirrors it for code off the main
+actor. The notice (`AppleWebSessionNotice`, `AppleWebSessionNoticeView`) is the
+first page of the Apple ID sheet (`AppleIDLoginSheet`) while the setting is off,
+whether a Sign In button or the MCP tool `asc_web_auth` opened it, and it also
+shows when the switch in Settings > Apple ID is turned on. Allow turns the
+setting on and goes to the sign-in page, or closes at once when a session is
+already stored; Not Now stores nothing and the notice shows again next time.
+`asc_web_auth` (`AppleWebAuthPlan`) returns `declined: true` on Not Now, returns
+at once when the setting is on and a session is stored, and otherwise opens the
+sign-in; Blitz learns that a session expired only from a 401, so the skills pass
+`forceLogin: true` after one. `app_get_state` reports `appleWebSession.allowed`
+and `.signedIn`.
+
+**While off:** `IrisService.makeRequest` builds no request (`getRaw` throws
+`IrisError.notAllowed`, `getOnce` returns nil), the review-message and
+attached-purchase refreshes skip quietly, and `ASCAuthBridge.syncWebSession`
+deletes `~/.blitz/asc-agent/web-session.json` instead of writing it (launch
+runs it through `loadStoredCredentialsIfNeeded`). The Keychain items are kept,
+so Allow can reuse them.
+
+**Where it lives.** Keychain items `dev.blitz.iris-session` (Blitz's own copy)
+and `asc-web-session` (the shared store format, `ASCWebSessionStore`). While the
+setting is on, `ASCAuthBridge.syncWebSession` mirrors the store to
+`~/.blitz/asc-agent/web-session.json` (0600) so skill scripts can use it without
+a Keychain prompt; it is rewritten on every load. That file is a live login: any
+process running as the user can read it and act on App Store Connect as that
+Apple ID until the session expires or the user signs out.
+
+**Sign out.** Settings > Apple ID > Sign Out, and turning the switch off, run
+`ASCManager.clearIrisSession`: both Keychain items, the file and the in-memory
+`IrisService` go. Sign Out leaves the setting on.
+
+`IrisService.makeRequest` is the only Swift code that puts those cookies on a
+request (the monetization tab's one-off query goes through
+`IrisService.getOnce`); they go only to
+`https://appstoreconnect.apple.com/iris/...`, and every URL, `links.next` and
+redirect is checked (`IrisService.validatedURL`, `IrisRedirectGuard`). The
+bundled skill scripts that send the cookie open URLs with a urllib opener that
+refuses redirects. `asc web ...` CLI commands keep their own login, which Blitz
+does not control.
 
 ## The native API client
 
@@ -125,9 +164,8 @@ enum ASCCLI {
 
 ### Installer (`src/services/asc/ASCCLIInstaller.swift`)
 
-The pin lives in `ASCCLIRelease.pinned`: version, and per architecture
-(`arm64`, `amd64`) the GitHub release asset URL and its SHA-256. Currently
-7.16.0. It is never "latest".
+The pin lives in `ASCCLIRelease.pinned`: version, and the GitHub release
+asset URL and SHA-256 of the macOS arm64 binary. Currently 7.16.0. It is never "latest".
 
 On every launch `installASCEnvironment` (`src/BlitzApp.swift`) starts
 `ASCCLIInstaller.shared.ensureInstalled()` in a background task:
@@ -145,7 +183,8 @@ On every launch `installASCEnvironment` (`src/BlitzApp.swift`) starts
 5. `rename` it over `asc-real`, then write the marker.
 
 Any failure deletes the staging file, keeps the old `asc-real`, and logs one
-`[ASC-CLI]` line to the launch log. Concurrent callers share one install.
+`[ASC-CLI]` line to the launch log. Staging files left by other runs are
+deleted only when older than an hour (another Blitz may be downloading). Concurrent callers share one install.
 Download, `--version` probe, root folder and release are injectable; tests in
 `Tests/blitz_tests/ASCCLIInstallerTests.swift`. A live download into a
 temporary folder, off by default:
@@ -160,12 +199,17 @@ Project skills from https://github.com/rorkai/app-store-connect-cli-skills come
 from one commit, `ASCCLIRelease.pinnedSkillsCommit` (next to `pinned` in
 `ASCCLIInstaller.swift`). `ASCSkillsCheckout` keeps one checkout per user at
 `~/.blitz/asc-skills/<sha>/`: `git init` + `git fetch --depth 1 <repo> <sha>` +
-checkout of `FETCH_HEAD` in a staging folder, checked with `git rev-parse HEAD`,
-then renamed into place. A present checkout means no network. Installing a new
-pin deletes other `<sha>` folders there, and staging folders older than an hour.
-`ensure()` is serialized in-process (a lock) and across the release and dev apps
-(`flock` on `~/.blitz/asc-skills/.lock`), and checks for the checkout again once
-it holds both, so parallel project opens fetch once. On project open,
+checkout of `FETCH_HEAD` in a staging folder, checked (`.git` present,
+`git rev-parse HEAD` = the pin), then renamed into place. A present checkout
+means no network. git runs with every `GIT_*` variable removed,
+`GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`
+(no user `insteadOf`), and is killed after 120 s. A failed fetch is not retried
+for 5 minutes (in memory). Callers use `withCheckout { dir in ... }`: it holds a
+shared `flock` on `~/.blitz/asc-skills/.lock` while the closure copies, takes it
+exclusive only to fetch, and touches `<sha>/.blitz-last-used`. The release and
+dev apps can pin different commits, so a fetch deletes another `<sha>` folder
+only when its marker (or, without one, the folder) is older than 14 days, and
+staging folders older than an hour. On project open,
 `ProjectAgentConfigService.ensureProjectSkills` copies its `skills/*` into the
 project's `.claude/skills` and `.agents/skills`, then the bundled Blitz skills
 (which win on a name clash). If the fetch fails, the project keeps its current
@@ -176,9 +220,8 @@ when their `.git/config` names only the rorkai remote.
 
 Move the CLI and the skills pin together: the skills call the CLI.
 
-1. Take the two macOS binaries (`asc_<version>_macOS_arm64`,
-   `asc_<version>_macOS_amd64`) and their SHA-256 lines from the release's
-   checksums file on the
+1. Take the macOS arm64 binary (`asc_<version>_macOS_arm64`) and its SHA-256
+   line from the release's checksums file on the
    [releases page](https://github.com/rorkai/App-Store-Connect-CLI/releases),
    and update `ASCCLIRelease.pinned`.
 2. Set `ASCCLIRelease.pinnedSkillsCommit` to the skills repo's default-branch
@@ -242,14 +285,24 @@ Blitz sizes everything above on those numbers:
   Blitz adds to agent sessions; nothing secret is passed.
 - **Every new zsh or bash shell, if "Enable ASC shell integration" is on**
   (Settings, off by default: `enableASCShellIntegration` in
-  `src/services/SettingsService.swift`). Blitz appends a block to the end of
-  `~/.zshrc` or `~/.bashrc` that sources `~/.blitz/shell/init.sh`, which
-  prepends `~/.blitz/bin` unless it is already on PATH (`install`,
-  `writeInitScript` and `managedBlock` in
-  `src/services/ShellIntegrationService.swift`). The rc file is edited as bytes
-  and only when the block is missing or different; a symbolic link (dotfiles
-  repo) is followed and its target written in place with its mode kept; a file
-  that exists but cannot be read is an error, never treated as empty. Before
+  `src/services/SettingsService.swift`). Blitz appends a block that sources
+  `~/.blitz/shell/init.sh`, which prepends `~/.blitz/bin` unless it is already
+  on PATH, to `$ZDOTDIR/.zshrc` (`~/.zshrc` when the app's environment has no
+  `ZDOTDIR`) for zsh, or for bash (Terminal and iTerm start login shells) to the
+  first of `~/.bash_profile`, `~/.bash_login`, `~/.profile` that exists, else a
+  new `~/.bash_profile`. Turning it off removes the block from all of those and
+  from `~/.bashrc` and `~/.zshrc` (older versions). Parsing and editing are pure
+  byte functions (`ShellRCBlocks` in `src/services/ShellIntegrationService.swift`):
+  a marker counts only as a whole line; a block is a start line, the body Blitz
+  writes (the only body any version wrote) and an end line. Any other marker
+  (orphan, nested, unknown body) makes Blitz change nothing and report the file
+  and line, asking the user to remove the stray markers by hand. Removal deletes
+  whole lines plus the one empty line Blitz adds before its block; CRLF and
+  non-UTF-8 bytes are kept. The file is written only when the block is missing;
+  a symbolic link (dotfiles repo) is resolved with realpath (a loop or a link to
+  nothing is an error) and its target written in place with its mode kept; a
+  read-only file, an unwritable folder or an unreadable file is an error, checked
+  before any backup. The launch-time sync logs a refusal to the launch log. Before
   each change Blitz copies the file beside it as
   `<name>.blitz-backup-<yyyyMMdd-HHmmss>` (UTC, the newest 3 kept;
   `src/utils/UserFileBackup.swift`), and writes nothing if that copy fails.

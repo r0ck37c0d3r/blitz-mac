@@ -6,28 +6,27 @@ HID events through Xcode's private SimulatorKit framework.
 
 ## What is installed
 
-`scripts/pkg-scripts/postinstall` installs both (function `install_idb_companion`
+`scripts/setup/setup.sh` installs both (function `install_idb_companion`
 plus the Python + fb-idb step):
 
 | Piece | Path | Version |
 | --- | --- | --- |
 | Python 3.12 | `~/.blitz/python` | python-build-standalone 20241206 |
 | fb-idb client | `~/.blitz/python/bin/idb` | `FB_IDB_VERSION`, pinned to 1.1.7 |
-| idb_companion, Apple silicon | `~/.blitz/idb-companion` | meta/idb v1.8.0 (`idb-companion.macos-arm64.tar.gz`) |
-| idb_companion, Intel | `~/.blitz/idb-companion` | facebook/idb v1.1.8 (`idb-companion.universal.tar.gz`) |
+| idb_companion | `~/.blitz/idb-companion` | meta/idb v1.8.0 (`idb-companion.macos-arm64.tar.gz`) |
 
+Everything is arm64 (Blitz runs on Apple silicon only).
 `~/.blitz/idb-companion/.blitz-idb-companion-version` records the installed
-build (`1.8.0` or `1.1.8`). An install without the marker that has
-`Frameworks/FBControlCore.framework` counts as `1.1.8`.
+build. An install without the marker that has
+`Frameworks/FBControlCore.framework` is an older v1.1.8 install and is replaced.
 
-## Why v1.8.0 on Apple silicon
+## Why v1.8.0
 
 Xcode 27 moved SimulatorKit from `Contents/Developer/Library/PrivateFrameworks`
 to `Contents/SharedFrameworks`. The v1.1.8 companion from 2022 only looks in
 the old place, so every HID call fails with "SimulatorKit is required for HID
 interactions"; `ui describe-all` and screenshots still work. meta/idb v1.8.0
-looks in both places. It ships for arm64 only, so Intel Macs keep v1.1.8, and
-HID input does not work there with Xcode 27.
+looks in both places.
 
 The fb-idb 1.1.7 client works with the v1.8.0 companion: tap, swipe,
 `ui text`, `ui button`, `ui describe-all` and `idb shell --no-prompt` were
@@ -43,18 +42,16 @@ release ships its own client wheel; neither has been tested with Blitz.
   tools both go through it.
 - scripts that run `~/.blitz/python/bin/idb --companion-path <this path> ...`
 
-v1.1.8 ships the binary at that path, next to `Frameworks/`. v1.8.0 has a
-flat layout (`idb_companion`, `Resources/`, `*.bundle` at the top level) and
-finds them relative to its own location. For v1.8.0, `bin/idb_companion` is a
-3-line bash script that `exec`s `../idb_companion`. The pid stays the same, so
+v1.8.0 has a flat layout (`idb_companion`, `Resources/`, `*.bundle` at the
+top level) and finds them relative to its own location, so `bin/idb_companion`
+is a 3-line bash script that `exec`s `../idb_companion`. The pid stays the same, so
 idb's process tracking is unaffected.
 
 ## Install and upgrade behaviour
 
 - The marker decides whether to download. A current build is left alone; a
-  stale one is replaced, including during app auto-update
-  (`BLITZ_UPDATE_CONTEXT=auto-update`). Auto-update otherwise skips the Python
-  and fb-idb bootstrap.
+  stale one is replaced. App updates run the whole setup script, so a new
+  companion, Python or fb-idb pin reaches updated users too.
 - The download is checked against a pinned sha256 and extracted into
   `~/.blitz/.idb-companion-staging`. It replaces the old install only once
   complete. A failed download or bad checksum leaves the old build in place.
@@ -64,11 +61,11 @@ idb's process tracking is unaffected.
 
 ## Upgrading the pin
 
-In `install_idb_companion` (postinstall), change `want`, `url` and `sha` for
-the architecture. Use the release asset and its published `.sha256` from
-https://github.com/meta/idb/releases, and set `strip` to match the tarball's
-top-level folder. Check that the release still ships `idb_companion` at the
-tarball root (`layout=flat`). Change `FB_IDB_VERSION` only after testing that
+In `install_idb_companion` (`scripts/setup/setup.sh`), change `want`, `url` and `sha`. Use
+the arm64 release asset and its published `.sha256` from
+https://github.com/meta/idb/releases. Check that the release still ships
+`idb_companion` at the tarball root (the script extracts it as is and adds
+`bin/idb_companion`). Change `FB_IDB_VERSION` only after testing that
 client with the companion. Then run the tap test below.
 
 ## Checking and resetting

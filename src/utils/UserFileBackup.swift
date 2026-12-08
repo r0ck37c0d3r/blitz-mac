@@ -2,8 +2,10 @@ import Foundation
 
 /// Copies of user files taken before Blitz changes them, written beside the file
 /// as `<file name>.blitz-backup-<yyyyMMdd-HHmmss>` (UTC). The copy is exact (no
-/// header, so a JSON backup stays valid) and has the source file's permission
-/// bits. The newest `keepPerFile` backups of each file are kept.
+/// header, so a JSON backup stays valid) and has the permission bits of the file
+/// read (for a symbolic link, its target), never wider. Of each file's backups the
+/// oldest (the state before Blitz first changed it) and the newest
+/// `keepPerFile - 1` are kept.
 enum UserFileBackup {
     static let keepPerFile = 3
 
@@ -23,9 +25,7 @@ enum UserFileBackup {
     static func backUp(_ url: URL, fileManager: FileManager = .default) throws -> URL? {
         let source = url.standardizedFileURL
         guard fileManager.fileExists(atPath: source.path) else { return nil }
-        let contents = try Data(contentsOf: source)
-        let mode = (try? fileManager.attributesOfItem(atPath: source.path)[.posixPermissions] as? NSNumber)
-            .map { mode_t($0.uint16Value) } ?? 0o600
+        let (contents, mode) = try read(source)
 
         return try lock.withLock {
             let existing = backups(of: source, fileManager: fileManager)
@@ -40,7 +40,7 @@ enum UserFileBackup {
             }
             try write(contents, to: backup, mode: mode)
 
-            for old in (existing + [backup]).dropLast(keepPerFile) {
+            for old in prunable(existing + [backup]) {
                 try? fileManager.removeItem(at: old)
             }
             return backup
@@ -62,17 +62,39 @@ enum UserFileBackup {
             .map { directory.appendingPathComponent($0) }
     }
 
-    /// Writes `data` to a new temporary file created with `mode`, then renames it to `url`.
+    /// The backups to delete from `all` (oldest first): all but the oldest one and
+    /// the newest `keepPerFile - 1`.
+    static func prunable(_ all: [URL]) -> [URL] {
+        guard all.count > keepPerFile else { return [] }
+        return Array(all[1 ..< (all.count - (keepPerFile - 1))])
+    }
+
+    /// Reads `url` (following a symbolic link) and returns its contents with the
+    /// permission bits of the file actually read (`fstat` on the same descriptor).
+    private static func read(_ url: URL) throws -> (Data, mode_t) {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw posixError(url) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw posixError(url) }
+        let data = try handle.readToEnd() ?? Data()
+        return (data, info.st_mode & 0o777)
+    }
+
+    /// Writes `data` to a new temporary file created with `mode` (permission bits
+    /// only, so never wider than the source), then renames it to `url`.
     private static func write(_ data: Data, to url: URL, mode: mode_t) throws {
         let temporary = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let bits = mode & 0o777
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, bits)
         guard fd >= 0 else { throw posixError(temporary) }
         var renamed = false
         defer { if !renamed { unlink(temporary.path) } }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        // The umask may have narrowed the bits; set the source's bits exactly (not wider).
+        guard fchmod(fd, bits) == 0 else { throw posixError(temporary) }
         try handle.write(contentsOf: data)
-        guard fchmod(fd, mode & 0o7777) == 0 else { throw posixError(temporary) }
         try handle.close()
         guard rename(temporary.path, url.path) == 0 else { throw posixError(url) }
         renamed = true

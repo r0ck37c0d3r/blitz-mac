@@ -20,15 +20,12 @@ private let table = [
     "cwd = \"/p\"",
     "enabled_tools = [\"a\"]",
 ]
-private let rootKeys: [(key: String, value: String)] = [
-    ("project_doc_fallback_filenames", "[\".claude/rules/blitz.md\"]"),
-    ("project_doc_max_bytes", "65536"),
-]
+private let rootKeys = CodexConfigEditor.RootSettings(docFallbackPath: ".claude/rules/blitz.md", docMaxBytes: 65536)
 
 // MARK: - Codex config
 
 @Test func codexEditorCreatesFileInOldLayout() {
-    let result = CodexConfigEditor.edit(nil, rootKeys: rootKeys, serverTable: table)
+    let result = CodexConfigEditor.edit(nil, root: rootKeys, serverTable: table)
     #expect(result == """
     project_doc_fallback_filenames = [".claude/rules/blitz.md"]
     project_doc_max_bytes = 65536
@@ -39,7 +36,7 @@ private let rootKeys: [(key: String, value: String)] = [
     enabled_tools = ["a"]
 
     """)
-    #expect(CodexConfigEditor.edit(result, rootKeys: rootKeys, serverTable: table) == result)
+    #expect(CodexConfigEditor.edit(result, root: rootKeys, serverTable: table) == result)
 }
 
 @Test func codexEditorKeepsUserSettingsAndRemovesRetiredTables() {
@@ -74,7 +71,7 @@ private let rootKeys: [(key: String, value: String)] = [
     [profiles.fast]
     model = "o4-mini"
     """
-    let result = CodexConfigEditor.edit(existing, rootKeys: rootKeys, serverTable: table)
+    let result = CodexConfigEditor.edit(existing, root: rootKeys, serverTable: table)
     #expect(result == """
     # my settings
     model = "o3"
@@ -91,19 +88,19 @@ private let rootKeys: [(key: String, value: String)] = [
 
     [mcp_servers.blitz_macos]
     command = "/h/blitz-macos-mcp"
-    cwd = "/p"
     enabled_tools = ["a"]
+    cwd = "/p"
 
     [profiles.fast]
     model = "o4-mini"
     """)
-    #expect(CodexConfigEditor.edit(result, rootKeys: rootKeys, serverTable: table) == result)
+    #expect(CodexConfigEditor.edit(result, root: rootKeys, serverTable: table) == result)
 }
 
-@Test func codexEditorAppendsTableAndCanDropRootKeys() {
+@Test func codexEditorAppendsTableAndLeavesRootKeysWithoutRootSettings() {
     let existing = "project_doc_max_bytes = 5\nmodel = \"o3\"\n"
-    let result = CodexConfigEditor.edit(existing, rootKeys: [], serverTable: table)
-    #expect(result == "model = \"o3\"\n\n" + table.joined(separator: "\n") + "\n")
+    let result = CodexConfigEditor.edit(existing, root: .none, serverTable: table)
+    #expect(result == existing + "\n" + table.joined(separator: "\n") + "\n")
 }
 
 @Test func ensureMCPConfigEditsCodexConfigInPlaceAndBacksUp() throws {
@@ -316,13 +313,17 @@ private func git(_ args: [String], in dir: URL) throws {
                            sourceLabel: "t")
     _ = try makeSkill(project.appendingPathComponent(".claude/skills"), "my-skill", "mine")
 
+    // Config files are not Blitz-owned: `update` leaves them out (see addCreatedFiles).
     let added = GitExcludeWriter.update(projectDir: project)
-    #expect(added == [GitExcludeWriter.backupPattern, "/.mcp.json", "/.claude/skills/asc-iap-attach/"])
+    #expect(added == [GitExcludeWriter.backupPattern, "/.claude/skills/asc-iap-attach/"])
     let exclude = try String(contentsOf: project.appendingPathComponent(".git/info/exclude"), encoding: .utf8)
-    #expect(exclude.contains(GitExcludeWriter.header + "\n" + GitExcludeWriter.backupPattern + "\n/.mcp.json\n"))
+    #expect(exclude.contains(GitExcludeWriter.header + "\n" + GitExcludeWriter.backupPattern + "\n/.claude/skills/asc-iap-attach/\n"))
+    #expect(!exclude.contains("/.mcp.json"))
     #expect(GitExcludeWriter.update(projectDir: project).isEmpty)
+    // A config file Blitz created is added; a tracked one never is.
+    #expect(GitExcludeWriter.addCreatedFiles([".mcp.json", "opencode.json"], projectDir: project) == ["/.mcp.json"])
 
-    // A worktree (`.git` is a file) is skipped.
+    // A `.git` file that points nowhere is not a repository.
     let worktree = try makeTempDirectory("blitz-git-worktree")
     defer { try? fm.removeItem(at: worktree) }
     try "gitdir: /elsewhere\n".write(to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)

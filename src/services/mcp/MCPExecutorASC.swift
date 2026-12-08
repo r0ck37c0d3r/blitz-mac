@@ -1229,33 +1229,13 @@ extension MCPExecutor {
         return abs(a - b) < 0.001
     }
 
-    func executeASCWebAuth() async -> [String: Any] {
-        await MainActor.run {
-            NSApp.activate(ignoringOtherApps: true)
-        }
-
-        guard let session = await appState.ascManager.requestWebAuthForMCP() else {
-            let authError = await MainActor.run { appState.ascManager.irisFeedbackError }
-            if let authError, !authError.isEmpty {
-                return mcpJSON([
-                    "success": false,
-                    "cancelled": false,
-                    "message": authError
-                ])
-            }
-            return mcpJSON([
-                "success": false,
-                "cancelled": true,
-                "message": "Web authentication was cancelled before a session was captured."
-            ])
-        }
-
-        let email = session.email ?? "unknown"
-        return mcpJSON([
-            "success": true,
-            "email": email,
-            "message": "Web session authenticated and synced to ~/.blitz/asc-agent/web-session.json. The asc-iap-attach skill can now use the iris API."
-        ])
+    /// Returns at once when Apple ID web session features are on and a session is
+    /// stored (unless `forceLogin`); otherwise shows the Apple ID sheet, on the consent
+    /// notice when the user has not allowed the features.
+    func executeASCWebAuth(_ args: [String: Any] = [:]) async -> [String: Any] {
+        let forceLogin = args["forceLogin"] as? Bool ?? false
+        let outcome = await appState.ascManager.requestWebAuthForMCP(forceLogin: forceLogin)
+        return mcpJSON(outcome.mcpPayload)
     }
 
     func executeASCSetAppPrice(_ args: [String: Any]) async throws -> [String: Any] {

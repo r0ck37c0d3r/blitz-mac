@@ -228,7 +228,7 @@ struct RejectionCardView<Footer: View>: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Sign In") { asc.showAppleIDLogin = true }
+                Button("Sign In") { asc.presentAppleIDSignIn(forceSignIn: false) }
                     .buttonStyle(.bordered)
             }
             .padding(10)
@@ -243,7 +243,7 @@ struct RejectionCardView<Footer: View>: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Sign In Again") { asc.showAppleIDLogin = true }
+                Button("Sign In Again") { asc.presentAppleIDSignIn(forceSignIn: true) }
                     .buttonStyle(.bordered)
             }
             .padding(10)

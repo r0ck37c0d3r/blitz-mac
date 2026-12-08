@@ -5,6 +5,8 @@ description: Set up App Store privacy nutrition labels (data collection declarat
 
 # asc privacy nutrition labels
 
+**Apple ID web session required.** The `asc web privacy` commands use an Apple ID web session with Apple's internal App Store Connect endpoints, which are not part of the official API. Use them only when the user has turned on Apple ID web session features in Blitz: call the `asc_web_auth` MCP tool first, which asks the user if needed. If it returns `success: false` with `declined: true`, tell the user and stop; never work around it.
+
 Use this skill to configure App Store privacy nutrition labels for an app. This is the "App Privacy" section in App Store Connect where you declare what data your app collects, what purposes it's used for, and how it's protected.
 
 ## When to use
@@ -16,7 +18,7 @@ Use this skill to configure App Store privacy nutrition labels for an app. This 
 
 ## Preconditions
 
-- Web session authenticated (cached in keychain from prior `asc web auth login`, or call `asc_web_auth` MCP tool)
+- Apple ID web session features turned on in Blitz and a session present: call the `asc_web_auth` MCP tool (it returns at once when a session exists)
 - Know your app ID (`ASC_APP_ID` or `--app`)
 
 ## Data Model
@@ -245,13 +247,9 @@ asc web privacy pull --app "APP_ID" --pretty
 
 ## Session Authentication
 
-If `asc web privacy` commands fail with 401 or session errors, authenticate via the Blitz MCP tool:
+If `asc web privacy` commands fail with 401 or session errors, call the `asc_web_auth` MCP tool with `forceLogin: true` to sign in again in Blitz, then retry. If it returns `declined: true`, tell the user and stop.
 
-```
-Call the asc_web_auth MCP tool to open the Apple ID login window
-```
-
-Or ask the user to run in their terminal:
+`asc web` keeps its own login, which Blitz does not control. If `asc_web_auth` succeeded and `asc web` still reports no session, the user can sign the CLI in themselves in their terminal:
 ```
 asc web auth login --apple-id "EMAIL"
 ```
@@ -271,7 +269,7 @@ asc web auth login --apple-id "EMAIL"
 - Always `publish` after successful `apply`
 - Use `pull` to verify the final state
 - **NEVER print session cookies.** All `asc web` commands handle auth internally
-- If auth fails, call `asc_web_auth` MCP tool or ask user to run `asc web auth login`
+- If auth fails, call the `asc_web_auth` MCP tool with `forceLogin: true`; if the user declines, stop
 
 ## Notes
 

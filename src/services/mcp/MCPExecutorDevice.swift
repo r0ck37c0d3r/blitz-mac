@@ -24,10 +24,10 @@ extension MCPExecutor {
 
     private func resolveDeviceTarget(_ requested: String?) async -> Result<DeviceTarget, DeviceTargetError> {
         let requested = requested?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let state = await MainActor.run { () -> (selected: String?, names: [String: String]) in
+        let state = await MainActor.run { () -> (selected: String?, sims: [String: SimulatorInfo]) in
             let sims = appState.simulatorManager.simulators
             return (appState.simulatorManager.bootedDeviceId,
-                    Dictionary(sims.map { ($0.udid, $0.name) }, uniquingKeysWith: { first, _ in first }))
+                    Dictionary(sims.map { ($0.udid, $0) }, uniquingKeysWith: { first, _ in first }))
         }
         let given: String
         if let requested, !requested.isEmpty {
@@ -42,11 +42,12 @@ extension MCPExecutor {
             return .failure(DeviceTargetError(text:
                 "\(given) is not a simulator. The device tools work with iOS simulators only; physical devices are not supported."))
         }
-        let screen = state.names[udid].map { name -> CGSize in
-            let config = SimulatorConfigDatabase.config(for: name)
-            return CGSize(width: config.widthPoints, height: config.heightPoints)
-        }
-        return .success(DeviceTarget(udid: udid, screenPoints: screen))
+        // Only an exact model match gives a size: a guessed size would make
+        // screenshot pixels and overlay positions disagree with tap points.
+        let sim = state.sims[udid]
+        let screen = SimulatorConfigDatabase.exactConfig(name: sim?.name, deviceTypeIdentifier: sim?.deviceTypeIdentifier)
+            .map { CGSize(width: $0.widthPoints, height: $0.heightPoints) }
+        return .success(DeviceTarget(udid: udid, screenPoints: screen, name: sim?.name))
     }
 
     /// Simulator UDIDs are UUIDs; physical device UDIDs are not.

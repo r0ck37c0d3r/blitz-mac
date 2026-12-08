@@ -15,6 +15,7 @@ final class SettingsService {
     private static let logger = Logger(subsystem: "com.blitz.macos", category: "Settings")
 
     private let settingsURL: URL
+    private let webSessionConsent: AppleWebSessionConsent
 
     var showCursor: Bool = true
     var cursorSize: Double = 20
@@ -36,10 +37,15 @@ final class SettingsService {
     var allowASCCLICalls: Bool = false
     var enableASCShellIntegration: Bool = false
     var terminalPosition: String = "bottom"  // "bottom" or "right"
+    /// The user allowed Apple ID web session features (see `AppleWebSessionConsent`).
+    /// Absent from settings.json means off. Change it with `setAppleWebSessionAllowed`.
+    private(set) var appleWebSessionAllowed: Bool = false
 
-    init() {
-        self.settingsURL = BlitzPaths.settings
+    init(settingsURL: URL = BlitzPaths.settings, webSessionConsent: AppleWebSessionConsent = .shared) {
+        self.settingsURL = settingsURL
+        self.webSessionConsent = webSessionConsent
         load()
+        webSessionConsent.isAllowed = appleWebSessionAllowed
     }
 
     func load() {
@@ -60,6 +66,8 @@ final class SettingsService {
         if let allowASCCLI = json["allowASCCLICalls"] as? Bool { allowASCCLICalls = allowASCCLI }
         if let shellIntegration = json["enableASCShellIntegration"] as? Bool { enableASCShellIntegration = shellIntegration }
         if let termPos = json["terminalPosition"] as? String { terminalPosition = termPos }
+        appleWebSessionAllowed = json["appleWebSessionAllowed"] as? Bool ?? false
+        webSessionConsent.isAllowed = appleWebSessionAllowed
     }
 
     func save() {
@@ -76,6 +84,7 @@ final class SettingsService {
             "allowASCCLICalls": allowASCCLICalls,
             "enableASCShellIntegration": enableASCShellIntegration,
             "terminalPosition": terminalPosition,
+            "appleWebSessionAllowed": appleWebSessionAllowed,
         ]
         if let udid = defaultSimulatorUDID {
             json["defaultSimulatorUDID"] = udid
@@ -109,6 +118,14 @@ final class SettingsService {
         defaultTerminal = resolved.settingsValue
         save()
         return ResolvedTerminalSelection(terminal: resolved, replacedMissingTerminal: configured)
+    }
+
+    /// Records the user's Apple ID web session choice and updates the process-wide gate.
+    /// Turning it off does not clear the session; `ASCManager.clearIrisSession` does.
+    func setAppleWebSessionAllowed(_ allowed: Bool) {
+        appleWebSessionAllowed = allowed
+        webSessionConsent.isAllowed = allowed
+        save()
     }
 
     func setASCShellIntegrationEnabled(_ enabled: Bool) throws {

@@ -13,6 +13,9 @@ struct BlitzMCPHelper {
 
     private enum HelperError: LocalizedError {
         case bridgeUnavailable
+        /// The request was sent in full, then the connection failed. Blitz may
+        /// have run it, so it is never resent.
+        case connectionLostAfterSend
         case responseTimeout
         case emptyResponse
         case invalidSocketPath
@@ -23,12 +26,14 @@ struct BlitzMCPHelper {
             switch self {
             case .bridgeUnavailable:
                 return "Cannot connect to Blitz. Is it running?"
+            case .connectionLostAfterSend:
+                return "The connection to Blitz closed before it answered. The request may have run; check the current state before trying again."
             case .responseTimeout:
                 return "Timed out waiting for a response from Blitz."
             case .emptyResponse:
                 return "Blitz returned an empty MCP response."
             case .invalidSocketPath:
-                return "Blitz MCP socket path is invalid."
+                return "Blitz MCP socket path is too long for macOS: \(BlitzMCPTransportPaths.socket.path)"
             case .socketCreateFailed:
                 return "Failed to open the Blitz MCP socket."
             case .writeFailed:
@@ -120,24 +125,11 @@ struct BlitzMCPHelper {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { throw HelperError.socketCreateFailed }
         defer { Darwin.close(fd) }
-        var noSigPipe: Int32 = 1
-        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        BlitzMCPSocketIO.disableSIGPIPE(on: fd)
 
-        var timeout = timeval(
-            tv_sec: Int(responseTimeout.rounded(.up)),
-            tv_usec: 0
-        )
-        withUnsafePointer(to: &timeout) { pointer in
-            _ = setsockopt(
-                fd,
-                SOL_SOCKET,
-                SO_RCVTIMEO,
-                pointer,
-                socklen_t(MemoryLayout<timeval>.size)
-            )
+        guard var address = BlitzMCPSocketIO.address(path: socketPath) else {
+            throw HelperError.invalidSocketPath
         }
-
-        var address = try makeSocketAddress(path: socketPath)
         let addressLength = socklen_t(address.sun_len)
         let connectResult = withUnsafePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockaddrPointer in
@@ -148,13 +140,26 @@ struct BlitzMCPHelper {
             throw mapConnectError(errno)
         }
 
-        try writeLine(line, to: fd)
+        do {
+            try BlitzMCPSocketIO.writeLine(line, to: fd, deadline: Date().addingTimeInterval(30))
+        } catch {
+            throw HelperError.writeFailed
+        }
         guard expectsResponse else { return nil }
 
-        guard let response = try readLine(from: fd) else {
+        // From here on the request is with Blitz: no failure may lead to a resend.
+        let response: Data?
+        do {
+            response = try BlitzMCPSocketIO.readLine(from: fd, deadline: Date().addingTimeInterval(responseTimeout))
+        } catch BlitzMCPSocketIO.IOError.timedOut {
+            throw HelperError.responseTimeout
+        } catch {
+            throw HelperError.connectionLostAfterSend
+        }
+        guard let response, !response.isEmpty else {
             throw HelperError.emptyResponse
         }
-        return response
+        return String(decoding: response, as: UTF8.self)
     }
 
     private static func shouldRetry(_ code: POSIXErrorCode) -> Bool {
@@ -174,49 +179,6 @@ struct BlitzMCPHelper {
             return POSIXError(posixCode)
         }
         return HelperError.bridgeUnavailable
-    }
-
-    private static func makeSocketAddress(path: String) throws -> sockaddr_un {
-        var address = sockaddr_un()
-        let pathLength = path.utf8.count
-        let maxPathLength = MemoryLayout.size(ofValue: address.sun_path) - 1
-
-        guard pathLength <= maxPathLength else {
-            throw HelperError.invalidSocketPath
-        }
-
-        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-        address.sun_family = sa_family_t(AF_UNIX)
-
-        withUnsafeMutableBytes(of: &address.sun_path) { destination in
-            path.withCString { source in
-                destination.copyBytes(from: UnsafeRawBufferPointer(start: source, count: pathLength + 1))
-            }
-        }
-
-        return address
-    }
-
-    private static func readLine(from fd: Int32) throws -> String? {
-        var data = Data()
-        var byte: UInt8 = 0
-
-        while true {
-            let count = Darwin.read(fd, &byte, 1)
-            if count == 0 {
-                return data.isEmpty ? nil : String(data: data, encoding: .utf8)
-            }
-            if count < 0 {
-                if errno == EWOULDBLOCK || errno == EAGAIN {
-                    throw HelperError.responseTimeout
-                }
-                throw HelperError.bridgeUnavailable
-            }
-            if byte == 0x0A {
-                return String(data: data, encoding: .utf8)
-            }
-            data.append(byte)
-        }
     }
 
     private static func errorResponse(id: Any, message: String) -> String {

@@ -15,38 +15,9 @@ extension ASCManager {
         try ASCAuthBridge().syncWebSession(data)
     }
 
-    static func deleteWebSessionFromKeychain(email: String?) {
-        let existingData = readKeychainItem(service: webSessionService, account: webSessionAccount)
-        let updatedData: Data?
-        do {
-            updatedData = try ASCWebSessionStore.removingSession(email: email, from: existingData)
-        } catch {
-            return
-        }
-
-        guard let updatedData else {
-            removeWebSessionKeychainItem()
-            return
-        }
-
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: webSessionService,
-            kSecAttrAccount as String: webSessionAccount,
-        ]
-        let status = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: updatedData] as CFDictionary
-        )
-        if status == errSecItemNotFound {
-            try? writeWebSessionToKeychain(updatedData)
-        }
-
-        do {
-            try ASCAuthBridge().syncWebSession(updatedData)
-        } catch {
-            ASCAuthBridge().removeWebSession()
-        }
+    /// Deletes the whole `asc-web-session` Keychain item and the agent file.
+    static func deleteAllWebSessionData() {
+        removeWebSessionKeychainItem()
     }
 
     static func readKeychainItem(service: String, account: String) -> Data? {
@@ -63,7 +34,13 @@ extension ASCManager {
         return result as? Data
     }
 
+    /// Mirrors the Keychain session to the agent file; while Apple ID web session
+    /// features are off, deletes the file instead (without reading the Keychain).
     static func syncWebSessionFileFromKeychain() {
+        guard AppleWebSessionConsent.shared.isAllowed else {
+            ASCAuthBridge().removeWebSession()
+            return
+        }
         guard let data = readKeychainItem(service: webSessionService, account: webSessionAccount) else {
             return
         }

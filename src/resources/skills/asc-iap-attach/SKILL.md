@@ -5,6 +5,8 @@ description: Attach in-app purchases and subscriptions to an app version for App
 
 # asc iap attach
 
+**Apple ID web session required.** This skill uses the user's Apple ID web session with Apple's internal App Store Connect endpoints, which are not part of the official API. It runs only when the user has turned on Apple ID web session features in Blitz: call the `asc_web_auth` MCP tool, which asks the user if needed. If it returns `success: false` with `declined: true`, tell the user and stop; never work around it.
+
 Use this skill to attach in-app purchases and/or subscriptions to an app version for App Store review. This is the equivalent of checking the boxes in the "Add In-App Purchases or Subscriptions" modal on the version page in App Store Connect.
 
 ## When to use
@@ -22,7 +24,7 @@ This skill uses Apple's internal iris API (`/iris/v1/subscriptionSubmissions`) v
 
 ## Preconditions
 
-- Web session file available at `~/.blitz/asc-agent/web-session.json`. If no session exists or it has expired (401), call the `asc_web_auth` MCP tool first — this opens the Apple ID login window in Blitz and captures the session automatically.
+- Web session file available at `~/.blitz/asc-agent/web-session.json`. If no session exists, call the `asc_web_auth` MCP tool first; if it has expired (401), call it with `forceLogin: true`. It opens the Apple ID login window in Blitz when needed and captures the session automatically.
 - Know your app ID.
 - IAPs and/or subscriptions already exist and are in **Ready to Submit** state.
 - A build is uploaded and attached to the current app version.
@@ -35,7 +37,7 @@ This skill uses Apple's internal iris API (`/iris/v1/subscriptionSubmissions`) v
 test -f ~/.blitz/asc-agent/web-session.json && echo "SESSION_EXISTS" || echo "NO_SESSION"
 ```
 
-- If `NO_SESSION`: call the `asc_web_auth` MCP tool first. Wait for it to complete before proceeding.
+- If `NO_SESSION`: call the `asc_web_auth` MCP tool first. Wait for it to complete before proceeding. If it does not return `success: true`, tell the user and stop.
 - If `SESSION_EXISTS`: proceed to the next step.
 
 ### 2. List subscriptions and IAPs to identify items to attach
@@ -45,6 +47,11 @@ Use the iris API to list subscription groups (with subscriptions) and in-app pur
 ```bash
 python3 -c "
 import json, os, urllib.request, sys
+# The Cookie header must not follow a redirect to another URL.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+_opener = urllib.request.build_opener(_NoRedirect)
 
 APP_ID = 'APP_ID_HERE'
 
@@ -75,11 +82,11 @@ def iris_get(path):
     url = f'https://appstoreconnect.apple.com/iris/v1/{path}'
     req = urllib.request.Request(url, method='GET', headers=headers)
     try:
-        resp = urllib.request.urlopen(req)
+        resp = _opener.open(req)
         return json.loads(resp.read().decode())
     except urllib.error.HTTPError as e:
         if e.code == 401:
-            print('ERROR: Session expired. Call asc_web_auth MCP tool to re-authenticate.')
+            print('ERROR: Session expired. Call asc_web_auth MCP tool with forceLogin: true to re-authenticate.')
             sys.exit(1)
         print(f'ERROR: HTTP {e.code} — {e.read().decode()[:200]}')
         sys.exit(1)
@@ -115,6 +122,11 @@ Use the following script to attach subscriptions. **Do not print or log the cook
 ```bash
 python3 -c "
 import json, os, urllib.request, sys
+# The Cookie header must not follow a redirect to another URL.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+_opener = urllib.request.build_opener(_NoRedirect)
 
 session_path = os.path.expanduser('~/.blitz/asc-agent/web-session.json')
 if not os.path.isfile(session_path):
@@ -149,14 +161,14 @@ def iris_attach_subscription(sub_id):
             'Cookie': cookie_str
         })
     try:
-        resp = urllib.request.urlopen(req)
+        resp = _opener.open(req)
         print(f'Attached subscription {sub_id}: HTTP {resp.status}')
     except urllib.error.HTTPError as e:
         body = e.read().decode()
         if 'already set to submit' in body:
             print(f'Subscription {sub_id} already attached (OK)')
         elif e.code == 401:
-            print(f'ERROR: Session expired. Call asc_web_auth MCP tool to re-authenticate.')
+            print(f'ERROR: Session expired. Call asc_web_auth MCP tool with forceLogin: true to re-authenticate.')
         else:
             print(f'ERROR attaching {sub_id}: HTTP {e.code} — {body[:200]}')
 
@@ -171,6 +183,11 @@ For in-app purchases (non-subscription), change the type and relationship:
 ```bash
 python3 -c "
 import json, os, urllib.request, sys
+# The Cookie header must not follow a redirect to another URL.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+_opener = urllib.request.build_opener(_NoRedirect)
 
 session_path = os.path.expanduser('~/.blitz/asc-agent/web-session.json')
 if not os.path.isfile(session_path):
@@ -205,14 +222,14 @@ def iris_attach_iap(iap_id):
             'Cookie': cookie_str
         })
     try:
-        resp = urllib.request.urlopen(req)
+        resp = _opener.open(req)
         print(f'Attached IAP {iap_id}: HTTP {resp.status}')
     except urllib.error.HTTPError as e:
         body = e.read().decode()
         if 'already set to submit' in body:
             print(f'IAP {iap_id} already attached (OK)')
         elif e.code == 401:
-            print(f'ERROR: Session expired. Call asc_web_auth MCP tool to re-authenticate.')
+            print(f'ERROR: Session expired. Call asc_web_auth MCP tool with forceLogin: true to re-authenticate.')
         else:
             print(f'ERROR attaching {iap_id}: HTTP {e.code} — {body[:200]}')
 
@@ -231,7 +248,7 @@ After attachment, call `get_tab_state` for `ascOverview` to refresh the submissi
 The subscription is already attached — this is safe to ignore. HTTP 409 with this message means the item was previously attached.
 
 ### 401 Not Authorized (iris API)
-The web session has expired. Call the `asc_web_auth` MCP tool to open the Apple ID login window in Blitz — this captures a fresh session and refreshes `~/.blitz/asc-agent/web-session.json` automatically. The user will need to complete Apple ID login + 2FA in the popup. After the tool returns success, retry the iris API calls.
+The web session has expired. Call the `asc_web_auth` MCP tool with `forceLogin: true` to open the Apple ID login window in Blitz — this captures a fresh session and refreshes `~/.blitz/asc-agent/web-session.json` automatically. The user will need to complete Apple ID login + 2FA in the popup. After the tool returns success, retry the iris API calls.
 
 ## Agent Behavior
 
@@ -241,7 +258,7 @@ The web session has expired. Call the `asc_web_auth` MCP tool to open the Apple 
 - **NEVER print, log, or echo session cookies.** The python scripts handle cookies internally without exposing them.
 - Use the self-contained python scripts above — do NOT extract cookies separately or pass them as shell variables.
 - If iris API returns 409 "already set to submit", treat as success.
-- If iris API returns 401, call the `asc_web_auth` MCP tool to open the login window in Blitz, then retry.
+- If iris API returns 401, call the `asc_web_auth` MCP tool with `forceLogin: true` to open the login window in Blitz, then retry.
 - After attachment, call `get_tab_state` for `ascOverview` to refresh the submission readiness checklist.
 
 ## Notes

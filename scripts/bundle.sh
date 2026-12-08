@@ -17,8 +17,25 @@ fi
 BUNDLE_DIR=".build/${APP_NAME}.app"
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
-# Load .env (existing env vars take precedence)
-[ -f "$ROOT_DIR/.env" ] && set -a && source "$ROOT_DIR/.env" && set +a
+# Load .env: KEY=VALUE lines (optional "export ", optional surrounding quotes, no
+# expansion). A variable already set in the environment, even to "", wins.
+if [ -f "$ROOT_DIR/.env" ]; then
+    while IFS= read -r env_line || [ -n "$env_line" ]; do
+        case "$env_line" in ''|'#'*) continue ;; esac
+        env_line="${env_line#export }"
+        env_key="${env_line%%=*}"
+        [ "$env_key" != "$env_line" ] || continue
+        case "$env_key" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+        [ -z "${!env_key+set}" ] || continue
+        env_value="${env_line#*=}"
+        case "$env_value" in
+            \"*\") env_value="${env_value#\"}"; env_value="${env_value%\"}" ;;
+            \'*\') env_value="${env_value#\'}"; env_value="${env_value%\'}" ;;
+        esac
+        export "$env_key=$env_value"
+    done < "$ROOT_DIR/.env"
+    unset env_line env_key env_value
+fi
 
 SIGNING_IDENTITY="${APPLE_SIGNING_IDENTITY:-}"
 ENTITLEMENTS="$ROOT_DIR/scripts/Entitlements.plist"
@@ -123,19 +140,34 @@ if [ -d "$SKILLS_SRC" ]; then
     echo "Embedded Claude skills in .app bundle"
 fi
 
-# Embed pkg-scripts (the setup script and its fb-idb requirements file); install.sh runs
-# Contents/Resources/pkg-scripts/postinstall after installing or updating the app.
-PKG_SCRIPTS_SRC="$ROOT_DIR/scripts/pkg-scripts"
-PKG_SCRIPTS_DST="$BUNDLE_DIR/Contents/Resources/pkg-scripts"
-if [ -d "$PKG_SCRIPTS_SRC" ]; then
-    mkdir -p "$PKG_SCRIPTS_DST"
-    for script in "$PKG_SCRIPTS_SRC"/*; do
-        [ -f "$script" ] || continue
-        cp "$script" "$PKG_SCRIPTS_DST/"
-        chmod 755 "$PKG_SCRIPTS_DST/$(basename "$script")"
-    done
-    echo "Embedded pkg-scripts in .app bundle"
-fi
+# Embed the setup script and its fb-idb requirements file; install.sh runs
+# Contents/Resources/setup/setup.sh after installing or updating the app.
+SETUP_SRC="$ROOT_DIR/scripts/setup"
+SETUP_DST="$BUNDLE_DIR/Contents/Resources/setup"
+rm -rf "${SETUP_DST:?}"
+mkdir -p "$SETUP_DST"
+for file in "$SETUP_SRC"/*; do
+    [ -f "$file" ] || continue
+    cp "$file" "$SETUP_DST/"
+done
+chmod 755 "$SETUP_DST/setup.sh"
+chmod 644 "$SETUP_DST/fb-idb-requirements.txt"
+echo "Embedded the setup script in .app bundle"
+
+# Compatibility shim. The install.sh inside an installed app is what updates it,
+# and the install.sh of fork releases made before the setup script moved (built
+# from 1bfde2e up to the first release with Contents/Resources/setup) runs the
+# NEW app's Contents/Resources/pkg-scripts/postinstall --no-launch. Drop this
+# once no such release is in use; if none was ever published, it can go now.
+LEGACY_DST="$BUNDLE_DIR/Contents/Resources/pkg-scripts"
+rm -rf "${LEGACY_DST:?}"
+mkdir -p "$LEGACY_DST"
+cat > "$LEGACY_DST/postinstall" <<'SHIM'
+#!/bin/bash
+# Runs ../setup/setup.sh for the install.sh of older Blitz releases (see scripts/bundle.sh).
+exec /bin/bash "$(cd "$(dirname "$0")/../setup" && pwd -P)/setup.sh" "$@"
+SHIM
+chmod 755 "$LEGACY_DST/postinstall"
 
 # Ship the license texts (Blitz's Apache-2.0 LICENSE and NOTICE)
 for license_file in "${LICENSE_FILES[@]}"; do
@@ -184,8 +216,6 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST
     <string>NSApplication</string>
     <key>NSScreenCaptureUsageDescription</key>
     <string>Blitz needs screen recording access to capture the iOS Simulator display.</string>
-    <key>NSCameraUsageDescription</key>
-    <string>Blitz needs camera access to capture physical iOS device screens via USB.</string>
 </dict>
 </plist>
 PLIST

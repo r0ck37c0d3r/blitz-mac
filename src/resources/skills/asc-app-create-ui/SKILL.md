@@ -5,6 +5,8 @@ description: Create an App Store Connect app via iris API using web session from
 
 Create an App Store Connect app using Apple's iris API. Authentication is handled via a web session file at `~/.blitz/asc-agent/web-session.json` managed by Blitz.
 
+**Apple ID web session required.** This skill uses the user's Apple ID web session with Apple's internal App Store Connect endpoints, which are not part of the official API. It runs only when the user has turned on Apple ID web session features in Blitz: call the `asc_web_auth` MCP tool, which asks the user if needed. If it returns `success: false` with `declined: true`, tell the user and stop; never work around it.
+
 Extract from the conversation context:
 - `bundleId` — the bundle identifier (e.g. `com.blitz.myapp`)
 - `sku` — the SKU string (may be provided; if missing, generate one from the app name)
@@ -17,7 +19,7 @@ Extract from the conversation context:
 test -f ~/.blitz/asc-agent/web-session.json && echo "SESSION_EXISTS" || echo "NO_SESSION"
 ```
 
-- If `NO_SESSION`: call the `asc_web_auth` MCP tool first. Wait for it to complete before proceeding.
+- If `NO_SESSION`: call the `asc_web_auth` MCP tool first. Wait for it to complete before proceeding. If it does not return `success: true`, tell the user and stop.
 - If `SESSION_EXISTS`: proceed.
 
 ### 2. Ask the user for the primary language
@@ -42,6 +44,11 @@ Key differences from the public REST API:
 ```bash
 python3 -c "
 import json, os, urllib.request, sys
+# The Cookie header must not follow a redirect to another URL.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+_opener = urllib.request.build_opener(_NoRedirect)
 
 BUNDLE_ID = 'BUNDLE_ID_HERE'
 SKU = 'SKU_HERE'
@@ -126,7 +133,7 @@ req = urllib.request.Request(
     'https://appstoreconnect.apple.com/iris/v1/apps',
     data=create_body, method='POST', headers=headers)
 try:
-    resp = urllib.request.urlopen(req)
+    resp = _opener.open(req)
     result = json.loads(resp.read().decode())
     app_id = result['data']['id']
     print(f'App created successfully!')
@@ -137,7 +144,7 @@ try:
 except urllib.error.HTTPError as e:
     body = e.read().decode()
     if e.code == 401:
-        print('ERROR: Session expired. Call asc_web_auth MCP tool to re-authenticate.')
+        print('ERROR: Session expired. Call asc_web_auth MCP tool with forceLogin: true to re-authenticate.')
     elif e.code == 409:
         print(f'ERROR: App may already exist or conflict. Details: {body[:500]}')
     else:
@@ -159,7 +166,7 @@ After success, report the App ID, bundle ID, name, and SKU to the user.
 ## Common Errors
 
 ### 401 Not Authorized
-Call the `asc_web_auth` MCP tool to open the Apple ID login window in Blitz. Then retry.
+Call the `asc_web_auth` MCP tool with `forceLogin: true` to open the Apple ID login window in Blitz. Then retry.
 
 ### 409 Conflict
 An app with the same bundle ID or SKU may already exist. Try a different SKU.
@@ -169,4 +176,4 @@ An app with the same bundle ID or SKU may already exist. Try a different SKU.
 - **Do NOT ask for Apple ID email** — authentication is handled via cached web session file, not email.
 - **NEVER print, log, or echo session cookies.**
 - Use the self-contained python script — do NOT extract cookies separately.
-- If iris API returns 401, call `asc_web_auth` MCP tool and retry.
+- If iris API returns 401, call `asc_web_auth` MCP tool with `forceLogin: true` and retry.

@@ -31,9 +31,13 @@ struct SimctlClient: Sendable {
     }
 
     /// Seconds a quick simctl command (list, launch, terminate, screenshot) may
-    /// take before it is stopped and reported as failed. Boot, shutdown and
-    /// install have no limit: they can legitimately take minutes.
+    /// take before it is stopped and reported as failed.
     static let quickCommandTimeout: TimeInterval = 30
+    /// Boot, shutdown and install can take minutes, but an MCP tool call must
+    /// answer before the stdio helper gives up at 300 s, so each has a limit.
+    static let bootTimeout: TimeInterval = 180
+    static let shutdownTimeout: TimeInterval = 60
+    static let installTimeout: TimeInterval = 240
     /// `simctl launch` waits for the app to start; a first launch can be slow.
     static let launchTimeout: TimeInterval = 60
     /// CoreSimulator can take a while to start after a reboot.
@@ -47,17 +51,17 @@ struct SimctlClient: Sendable {
 
     /// Boot a simulator
     func boot(udid: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "boot", udid])
+        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "boot", udid], timeout: Self.bootTimeout)
     }
 
     /// Shutdown a simulator
     func shutdown(udid: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "shutdown", udid])
+        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "shutdown", udid], timeout: Self.shutdownTimeout)
     }
 
     /// Install an app bundle
     func install(udid: String, appPath: String) async throws {
-        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "install", udid, appPath])
+        _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "install", udid, appPath], timeout: Self.installTimeout)
     }
 
     /// Launch an app by bundle ID. With `relaunch`, a running copy is terminated
@@ -70,9 +74,21 @@ struct SimctlClient: Sendable {
         return try await ProcessRunner.run("xcrun", arguments: arguments, timeout: Self.launchTimeout)
     }
 
-    /// Terminate a running app by bundle ID.
+    /// Terminate a running app by bundle ID. Throws when nothing was terminated;
+    /// see `isNothingToTerminate`.
     func terminate(udid: String, bundleId: String) async throws {
         _ = try await ProcessRunner.run("xcrun", arguments: ["simctl", "terminate", udid, bundleId], timeout: Self.quickCommandTimeout)
+    }
+
+    /// Whether a `simctl terminate` failure means no process of that bundle id was
+    /// running. simctl (Xcode 27) answers the same for an app that is installed but
+    /// not running and for one that is not installed: exit status 3 (ESRCH) and
+    /// "found nothing to terminate"; `listapps` tells the two apart.
+    static func isNothingToTerminate(_ error: Error) -> Bool {
+        if let processError = error as? ProcessRunner.ProcessError {
+            return processError.stderr.contains("found nothing to terminate")
+        }
+        return error.localizedDescription.contains("found nothing to terminate")
     }
 
     /// `simctl listapps` output: an old-style (OpenStep) property list keyed by bundle id.

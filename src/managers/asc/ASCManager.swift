@@ -19,6 +19,13 @@ final class ASCManager {
     var isLoadingCredentials = false
     var credentialsError: String?
     var isLoadingApp = false
+    /// Set when the app lookup failed for a reason other than "no app with this
+    /// bundle ID" (5xx, 429, network, auth). Tabs show it with Retry instead of
+    /// the bundle-ID selector.
+    var appLookupError: ASCAppLookupError?
+    /// iPad support read from the project's Xcode app target (`TARGETED_DEVICE_FAMILY`);
+    /// nil when the project does not say. Refreshed when the Overview tab loads.
+    var projectSupportsIPad: Bool?
     // Bumped after saving credentials so gated ASC tabs rerun their initial load task
     // once the credential form disappears and the app lookup has completed.
     var credentialActivationRevision = 0
@@ -86,7 +93,11 @@ final class ASCManager {
     var isLoadingIrisFeedback = false
     var irisFeedbackError: String?
     var showAppleIDLogin = false
-    var pendingWebAuthContinuation: CheckedContinuation<IrisSession?, Never>?
+    /// The Apple ID sheet opens on the consent notice (set by `presentAppleIDSignIn`).
+    var appleIDLoginShowsNotice = false
+    /// After Allow, go to the sign-in page even when a session is stored.
+    var appleIDLoginForceSignIn = false
+    var pendingWebAuthContinuation: CheckedContinuation<AppleWebAuthResult, Never>?
     var irisFetchTasksByAppId: [String: Task<Void, Never>] = [:]
     var irisLastFetchedAtByAppId: [String: Date] = [:]
     var attachedSubmissionItemIDs: Set<String> = []  // IAP/subscription IDs attached via iris API

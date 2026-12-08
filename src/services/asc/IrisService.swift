@@ -3,12 +3,15 @@ import Foundation
 enum IrisError: Error, LocalizedError {
     case sessionExpired
     case noSession
+    /// The user has not turned on Apple ID web session features; nothing was sent.
+    case notAllowed
     case requestFailed(Int, String)
 
     var errorDescription: String? {
         switch self {
         case .sessionExpired: return "Apple ID session expired. Please sign in again."
         case .noSession: return "No Apple ID session available."
+        case .notAllowed: return "Apple ID web session features are turned off in Settings."
         case .requestFailed(let code, let msg): return "Iris API error \(code): \(msg)"
         }
     }
@@ -31,13 +34,13 @@ actor IrisService {
     private let session: IrisSession
     private let urlSession: URLSession
     private let cookieHeader: String
+    private let consent: AppleWebSessionConsent
     private static let baseURL = "https://appstoreconnect.apple.com/iris/v1"
 
-    init(session: IrisSession) {
+    init(session: IrisSession, consent: AppleWebSessionConsent = .shared) {
         self.session = session
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieAcceptPolicy = .never
-        self.urlSession = URLSession(configuration: config)
+        self.consent = consent
+        self.urlSession = Self.makeURLSession()
 
         let header = session.cookies
             .map { "\($0.name)=\($0.value)" }
@@ -141,12 +144,18 @@ actor IrisService {
         return url
     }
 
-    private func getRaw(_ urlString: String) async throws -> Data {
-        guard let url = Self.validatedURL(urlString) else {
-            irisLog("IrisService.get: refusing URL outside \(Self.host)/iris: \(urlString)")
-            throw IrisError.requestFailed(0, "Invalid URL: \(urlString)")
-        }
-
+    /// The only place Blitz attaches the web-session Cookie to a request. Returns nil,
+    /// so nothing can be sent, while the user has not turned on Apple ID web session
+    /// features (`AppleWebSessionConsent`). `url` must come from `validatedURL`; send
+    /// the request through a session made by `makeURLSession` with an
+    /// `IrisRedirectGuard` delegate.
+    static func makeRequest(
+        url: URL,
+        cookieHeader: String,
+        timeout: TimeInterval? = nil,
+        consent: AppleWebSessionConsent = .shared
+    ) -> URLRequest? {
+        guard consent.isAllowed else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
@@ -154,6 +163,53 @@ actor IrisService {
         request.setValue("https://appstoreconnect.apple.com", forHTTPHeaderField: "Origin")
         request.setValue("https://appstoreconnect.apple.com/", forHTTPHeaderField: "Referer")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let timeout { request.timeoutInterval = timeout }
+        return request
+    }
+
+    /// No shared cookie storage: cookies are sent only by `makeRequest`.
+    private static func makeURLSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        return URLSession(configuration: config)
+    }
+
+    /// One GET with a caller-built web-session Cookie header (the monetization tab
+    /// reads it from the `asc web-session` store). Same URL check and redirect guard
+    /// as the paged requests. Returns nil for a refused URL or any failure.
+    static func getOnce(
+        _ urlString: String,
+        cookieHeader: String,
+        timeout: TimeInterval = 10,
+        consent: AppleWebSessionConsent = .shared
+    ) async -> (data: Data, response: HTTPURLResponse)? {
+        guard let url = validatedURL(urlString) else {
+            irisLog("IrisService.getOnce: refusing URL outside \(host)/iris: \(urlString)")
+            return nil
+        }
+        guard let request = makeRequest(url: url, cookieHeader: cookieHeader, timeout: timeout, consent: consent) else {
+            return nil
+        }
+        let session = makeURLSession()
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, response) = try? await session.data(for: request, delegate: IrisRedirectGuard()),
+              let http = response as? HTTPURLResponse else {
+            return nil
+        }
+        return (data, http)
+    }
+
+    private func getRaw(_ urlString: String) async throws -> Data {
+        guard let url = Self.validatedURL(urlString) else {
+            irisLog("IrisService.get: refusing URL outside \(Self.host)/iris: \(urlString)")
+            throw IrisError.requestFailed(0, "Invalid URL: \(urlString)")
+        }
+
+        guard let request = Self.makeRequest(url: url, cookieHeader: cookieHeader, consent: consent) else {
+            irisLog("IrisService.get: Apple ID web session features are off; not sending")
+            throw IrisError.notAllowed
+        }
 
         irisLog("IrisService.get: requesting \(urlString)")
 
@@ -212,6 +268,11 @@ final class IrisRedirectGuard: NSObject, URLSessionTaskDelegate, Sendable {
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest
     ) async -> URLRequest? {
+        Self.allowedRedirect(request)
+    }
+
+    /// The redirect request when its URL passes `IrisService.validatedURL`, else nil.
+    static func allowedRedirect(_ request: URLRequest) -> URLRequest? {
         guard let url = request.url, IrisService.validatedURL(url.absoluteString) != nil else {
             irisLog("IrisService.get: refusing redirect to \(request.url?.absoluteString ?? "nil")")
             return nil

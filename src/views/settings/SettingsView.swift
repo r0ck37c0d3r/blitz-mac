@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var showAskAIDetail = false
     @State private var terminalResetWarning: String?
     @State private var shellIntegrationError: String?
+    @State private var showWebSessionNotice = false
 
     private let gateableCategories: [(ApprovalRequest.ToolCategory, String)] = [
         (.ascFormMutation, "ASC form editing"),
@@ -80,6 +81,8 @@ struct SettingsView: View {
                 }
             }
 
+            appleIDSection
+
             MCPSetupSection(mcpServer: mcpServer)
 
             Section("Updates") {
@@ -140,6 +143,10 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             appState.ascManager.loadStoredCredentialsIfNeeded()
+            if settings.appleWebSessionAllowed, appState.ascManager.irisSession == nil,
+               appState.ascManager.irisSessionState != .expired {
+                appState.ascManager.loadIrisSession()
+            }
             refreshTerminalResetWarning()
         }
         .fileImporter(
@@ -151,6 +158,55 @@ struct SettingsView: View {
                 settings.defaultTerminal = TerminalApp.custom(url.path).settingsValue
                 settings.save()
             }
+        }
+    }
+
+    // MARK: - Apple ID Section
+
+    private var appleIDSection: some View {
+        Section("Apple ID") {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Apple ID web session", isOn: Binding(
+                    get: { settings.appleWebSessionAllowed },
+                    set: { newValue in
+                        if newValue {
+                            showWebSessionNotice = true
+                        } else {
+                            appState.ascManager.clearIrisSession()
+                            settings.setAppleWebSessionAllowed(false)
+                        }
+                    }
+                ))
+                Text("Lets Blitz and your coding agents use App Store Connect features outside Apple's official API.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack {
+                if let email = appState.ascManager.irisSession?.email, settings.appleWebSessionAllowed {
+                    Text("Signed in as \(email)")
+                        .font(.callout)
+                } else {
+                    Text("Not signed in")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Sign Out") {
+                    appState.ascManager.clearIrisSession()
+                }
+            }
+        }
+        .sheet(isPresented: $showWebSessionNotice) {
+            AppleWebSessionNoticeView(
+                onAllow: {
+                    settings.setAppleWebSessionAllowed(true)
+                    appState.ascManager.loadIrisSession()
+                    showWebSessionNotice = false
+                },
+                onNotNow: { showWebSessionNotice = false }
+            )
+            .frame(width: 520)
         }
     }
 
@@ -247,9 +303,10 @@ struct SettingsView: View {
             Toggle("Allow all ASC CLI calls", isOn: Binding(
                 get: { settings.allowASCCLICalls },
                 set: { newValue in
+                    let turnedOff = settings.allowASCCLICalls && !newValue
                     settings.allowASCCLICalls = newValue
                     settings.save()
-                    refreshAgentPermissionFiles()
+                    refreshAgentPermissionFiles(removeASCCLIPermissions: turnedOff)
                 }
             ))
 
@@ -347,7 +404,10 @@ struct SettingsView: View {
         }
     }
 
-    private func refreshAgentPermissionFiles() {
+    /// Rewrites Blitz's entries in the agent config files. `removeASCCLIPermissions`
+    /// (the ASC CLI setting was just turned off) first takes Blitz's asc permissions out
+    /// of every known project; project open itself never removes permissions.
+    private func refreshAgentPermissionFiles(removeASCCLIPermissions: Bool = false) {
         let whitelistBlitzMCP = settings.whitelistBlitzMCPTools
         let allowASCCLICalls = settings.allowASCCLICalls
         let activeProjectId = appState.activeProjectId
@@ -355,6 +415,9 @@ struct SettingsView: View {
 
         Task.detached(priority: .utility) {
             let storage = ProjectStorage()
+            if removeASCCLIPermissions {
+                ProjectAgentConfigService(baseDirectory: storage.baseDirectory).removeASCCLIPermissionsFromAllProjects()
+            }
             storage.ensureGlobalMCPConfigs(
                 whitelistBlitzMCP: whitelistBlitzMCP,
                 allowASCCLICalls: allowASCCLICalls

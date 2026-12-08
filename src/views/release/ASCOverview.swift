@@ -794,6 +794,11 @@ struct ASCOverview: View {
                 .font(.body.weight(.medium))
                 .frame(width: 80, alignment: .leading)
             submissionEventBadge(event.eventType)
+            if let status = event.submissionStatusLabel {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Spacer()
             Text(ascLongDate(event.occurredAt))
                 .font(.caption)

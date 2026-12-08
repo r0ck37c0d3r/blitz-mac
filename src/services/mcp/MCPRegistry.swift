@@ -10,7 +10,7 @@ enum MCPRegistry {
         // -- App State --
         tools.append(tool(
             name: "app_get_state",
-            description: "Get current project, active tab, and streaming status",
+            description: "Get current project, active tab, streaming status, and whether Apple ID web session features are on (appleWebSession.allowed) and a session is stored (appleWebSession.signedIn)",
             properties: [:],
             required: []
         ))
@@ -95,14 +95,14 @@ enum MCPRegistry {
         // -- Simulator --
         tools.append(tool(
             name: "simulator_list_devices",
-            description: "List all simulators and physical devices",
+            description: "List the available iOS simulators with state; isSelected marks the one the device_* tools use by default.",
             properties: [:],
             required: []
         ))
 
         tools.append(tool(
             name: "simulator_select_device",
-            description: "Select and boot a simulator by UDID",
+            description: "Select a simulator by UDID, booting it first if needed. Any available simulator can be selected; Blitz keeps it selected while it stays booted. The result names the selection Blitz stored.",
             properties: [
                 "udid": ["type": "string", "description": "Device UDID"]
             ],
@@ -346,8 +346,10 @@ enum MCPRegistry {
 
         tools.append(tool(
             name: "asc_web_auth",
-            description: "Open the Apple ID login window in Blitz to authenticate a web session for App Store Connect. Use when the iris API returns 401 (session expired). The login captures cookies and syncs them to ~/.blitz/asc-agent/web-session.json for CLI skills. Requires user interaction (Apple ID + 2FA).",
-            properties: [:],
+            description: "Get an Apple ID web session for the skills that use Apple's internal App Store Connect (iris) endpoints. If the user has not turned on Apple ID web session features in Blitz, Blitz first asks them; if they decline, the result has declined: true: tell the user and stop, do not work around it. If the features are on and a session is stored, returns success at once without a window. Otherwise opens the Apple ID sign-in in Blitz (Apple ID + 2FA by the user). The session is synced to ~/.blitz/asc-agent/web-session.json only while the features are on. Pass forceLogin: true after an iris request returned 401, to sign in again.",
+            properties: [
+                "forceLogin": ["type": "boolean", "description": "Sign in again even when a session is stored. Use after an iris request returned 401."]
+            ],
             required: []
         ))
 
@@ -567,7 +569,7 @@ enum MCPRegistry {
             ),
             tool(
                 name: "device_terminate_app",
-                description: "Terminate a running app on the simulator by bundle identifier.",
+                description: "Terminate a running app on the simulator by bundle identifier. An installed app that is not running counts as success; an app that is not installed is an error.",
                 properties: withUDID(deviceActionProperties("terminate_app")),
                 required: ["bundleId"]
             ),
@@ -595,7 +597,7 @@ enum MCPRegistry {
             ),
             tool(
                 name: "device_screenshot",
-                description: "Capture the simulator screen. Returns the path of the full-resolution PNG and a copy of the image scaled to one pixel per iOS point when Blitz knows the simulator model, so a pixel position in the image is the point device_tap takes; the text result states the scale used. Use the path for App Store screenshots and review attachments. Prefer device_describe_screen for finding elements.",
+                description: "Capture the simulator screen. Returns the path of the full-resolution PNG and the image: scaled to one pixel per iOS point when the screen size in points is known (from the accessibility tree, else an exactly known model), so a pixel position is the point device_tap takes; otherwise at full resolution, where pixel positions are not tap points. The text result states which. Use the path for App Store screenshots and review attachments. Prefer device_describe_screen for finding elements.",
                 properties: withUDID([:]),
                 required: []
             ),

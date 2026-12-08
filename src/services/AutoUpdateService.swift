@@ -7,13 +7,16 @@ import Foundation
 ///
 /// Installing runs the `install.sh` shipped inside the running app
 /// (`Contents/Resources/install.sh`, the same script new users run) with
-/// `--version v<new> --open`, `BLITZ_INSTALL_DIR` set to the folder holding the running
-/// app and `BLITZ_UPDATE_CONTEXT=auto-update`. The script downloads the zip and
+/// `--version v<new> --open` and a minimal environment: `BLITZ_INSTALL_DIR` set to the
+/// folder holding the running app, `BLITZ_APP_PID` to this process and
+/// `BLITZ_UPDATE_CONTEXT=auto-update`. The script downloads the zip and
 /// `SHA256SUMS.txt`, checks the checksum, bundle id, source repository, version and
 /// code signature, copies the new app next to the running one, waits for Blitz to quit,
-/// swaps the apps (putting the old one back on failure), runs the setup script with
-/// `--no-launch` and opens the new app. Its output goes to `updateLogURL`; the
-/// app follows it to show progress and quits itself when the script reaches the swap.
+/// swaps the apps (putting the old one back on failure), runs the setup script and
+/// opens the new app. Its output goes to `updateLogURL`; the app follows it to show
+/// progress and quits itself when the script reaches the swap. Until then the user can
+/// cancel, which terminates the script's process group (its trap cleans up). A run that
+/// failed after Blitz quit is reported once at the next launch (`checkAtLaunch`).
 @MainActor
 @Observable
 final class AutoUpdateManager {
@@ -25,6 +28,8 @@ final class AutoUpdateManager {
         case downloading(percent: Int)
         case installing
         case failed(String)
+        /// A check the user started could not reach the release server.
+        case checkFailed
     }
 
     var state: State = .idle
@@ -37,12 +42,31 @@ final class AutoUpdateManager {
     /// True when the update UI should cover the entire welcome window.
     var showsFullScreenOverlay: Bool {
         switch state {
-        case .idle, .checking, .upToDate: return false
+        case .idle, .checking, .upToDate, .checkFailed: return false
         default: return true
         }
     }
 
     private var latestVersion: String?
+    /// The `.available` state an update started from, restored when it is cancelled.
+    private var availableState: State?
+    /// The running install.sh (also its process group: it starts a new session).
+    private var installerPID: pid_t?
+    private var cancelRequested = false
+
+    /// True while install.sh runs or a check is in flight.
+    var isBusy: Bool {
+        if installerPID != nil { return true }
+        switch state {
+        case .checking, .downloading, .installing: return true
+        default: return false
+        }
+    }
+
+    /// The update can be cancelled until install.sh starts quitting Blitz.
+    var canCancelUpdate: Bool {
+        installerPID != nil && !quitRequested && !cancelRequested
+    }
 
     private static let releasesURL = "https://api.github.com/repos/\(BlitzBuild.updateRepository)/releases/latest"
     private static let changelogURL = "https://raw.githubusercontent.com/\(BlitzBuild.updateRepository)/master/CHANGELOG.md"
@@ -73,12 +97,26 @@ final class AutoUpdateManager {
 
     // MARK: - Check
 
-    func checkForUpdate() async {
+    /// Launch: reports an update that failed after Blitz quit (once), else checks quietly.
+    func checkAtLaunch() async {
+        guard isSupported, !isBusy else { return }
+        if let failure = Self.unreportedFailure(currentVersion: currentVersion) {
+            state = .failed(failure)
+            return
+        }
+        await checkForUpdate()
+    }
+
+    /// Checks the latest release. A failed check shows `.checkFailed` when the user
+    /// started it and leaves the state idle otherwise.
+    func checkForUpdate(userInitiated: Bool = false) async {
         guard isSupported else {
             state = .idle
             return
         }
+        guard !isBusy else { return }
         state = .checking
+        let failedState: State = userInitiated ? .checkFailed : .idle
 
         do {
             var request = URLRequest(url: URL(string: Self.releasesURL)!)
@@ -97,13 +135,13 @@ final class AutoUpdateManager {
                   let tagName = json["tag_name"] as? String,
                   let assets = json["assets"] as? [[String: Any]] else {
                 print("[AutoUpdate] Check returned HTTP \(status) without a usable release")
-                state = .idle
+                state = failedState
                 return
             }
 
             guard let remoteVersion = Self.releaseVersion(fromTag: tagName) else {
                 print("[AutoUpdate] Release tag \(tagName) is not v<major>.<minor>.<patch>")
-                state = .idle
+                state = failedState
                 return
             }
 
@@ -111,7 +149,7 @@ final class AutoUpdateManager {
             // served from this repository's release downloads.
             guard Self.selectAsset(from: assets) != nil else {
                 print("[AutoUpdate] Release \(tagName) has no installable asset for this Mac")
-                state = .idle
+                state = failedState
                 return
             }
 
@@ -128,26 +166,20 @@ final class AutoUpdateManager {
             state = .available(version: remoteVersion, releaseNotes: notes)
         } catch {
             print("[AutoUpdate] Check failed: \(error)")
-            state = .idle
+            state = failedState
         }
     }
 
-    /// Picks the asset for this CPU: `Blitz.app.zip` on Apple silicon,
-    /// `*-x86_64.app.zip` on Intel. The download URL must point at this
-    /// repository's release downloads on github.com.
+    /// Picks `Blitz.app.zip` (the only app asset; Blitz is Apple silicon only).
+    /// The download URL must point at this repository's release downloads on github.com.
     nonisolated static func selectAsset(from assets: [[String: Any]]) -> (url: String, filename: String)? {
-        let candidates: [(url: String, filename: String)] = assets.compactMap { asset in
-            guard let name = asset["name"] as? String,
+        for asset in assets {
+            guard let name = asset["name"] as? String, name == "Blitz.app.zip",
                   let urlString = asset["browser_download_url"] as? String,
-                  isTrustedDownloadURL(urlString),
-                  !name.contains("/"), !name.hasPrefix(".") else { return nil }
+                  isTrustedDownloadURL(urlString) else { continue }
             return (urlString, name)
         }
-        #if arch(x86_64)
-        return candidates.first { $0.filename.hasSuffix("-x86_64.app.zip") }
-        #else
-        return candidates.first { $0.filename == "Blitz.app.zip" }
-        #endif
+        return nil
     }
 
     nonisolated static func isTrustedDownloadURL(_ urlString: String) -> Bool {
@@ -206,8 +238,11 @@ final class AutoUpdateManager {
     // MARK: - Install
 
     func performUpdate() async {
-        guard isSupported, let version = latestVersion else { return }
+        guard isSupported, let version = latestVersion, installerPID == nil else { return }
+        if case .available = state { availableState = state }
         state = .downloading(percent: -1)
+        quitRequested = false
+        cancelRequested = false
 
         let pid: pid_t
         do {
@@ -216,6 +251,8 @@ final class AutoUpdateManager {
             state = .failed(error.localizedDescription)
             return
         }
+        installerPID = pid
+        defer { installerPID = nil }
 
         let follower = Task { [weak self] in
             while !Task.isCancelled {
@@ -228,16 +265,45 @@ final class AutoUpdateManager {
         follower.cancel()
         followInstallerLog()
 
-        if exitCode == 0 {
+        if cancelRequested && !quitRequested {
+            state = availableState ?? .idle
+            return
+        }
+        switch exitCode {
+        case 0?:
             // The new app is in place and install.sh opened it.
             terminateApp()
-        } else {
-            let detail = Self.lastError(inLog: Self.readLog()) ?? "The installer stopped (exit code \(exitCode))."
+        case let code?:
+            let detail = Self.lastError(inLog: Self.readLog())
+                ?? (code < 0 ? "The installer was stopped." : "The installer stopped (exit code \(code)).")
             state = .failed("\(detail) Details: ~/Library/Logs/Blitz/update.log")
+        case nil:
+            state = .failed("The installer's result could not be read. Details: ~/Library/Logs/Blitz/update.log")
+        }
+    }
+
+    /// Stops a running update before Blitz quits: terminates install.sh's process
+    /// group; its trap removes the partial copy and puts the previous app back.
+    func cancelUpdate() {
+        guard let pid = installerPID, canCancelUpdate else { return }
+        cancelRequested = true
+        if kill(-pid, SIGTERM) != 0 {
+            kill(pid, SIGTERM)
+        }
+    }
+
+    /// Retry from the failed card: installs the version found by the last check, or
+    /// checks again when the failure was reported at launch.
+    func retry() async {
+        if latestVersion != nil {
+            await performUpdate()
+        } else {
+            await checkForUpdate(userInitiated: true)
         }
     }
 
     func dismiss() {
+        guard installerPID == nil else { return }
         state = .idle
     }
 
@@ -281,23 +347,54 @@ final class AutoUpdateManager {
             .map { String($0.dropFirst("Error: ".count)) }
     }
 
+    /// The failure of an update to a version newer than `currentVersion` that the log
+    /// ends with, when it has not been reported yet. Marks it reported.
+    private static func unreportedFailure(currentVersion: String) -> String? {
+        guard let failure = failedUpdate(inLog: readLog(), currentVersion: currentVersion) else { return nil }
+        let defaults = UserDefaults.standard
+        let key = "AutoUpdate.reportedFailureHeader"
+        guard defaults.string(forKey: key) != failure.header else { return nil }
+        defaults.set(failure.header, forKey: key)
+        return "Blitz \(failure.version) could not be installed. \(failure.message) Details: ~/Library/Logs/Blitz/update.log"
+    }
+
+    /// Parses an update log: the run's header (`=== Blitz update <from> -> <to>, ... ===`)
+    /// and its last `Error:` line, when `<to>` is newer than `currentVersion`. nil when
+    /// the run succeeded (or failed only in setup, which prints no `Error:` line) or
+    /// was for this version or an older one.
+    nonisolated static func failedUpdate(
+        inLog log: String,
+        currentVersion: String
+    ) -> (header: String, version: String, message: String)? {
+        guard let header = log.split(separator: "\n").last(where: { $0.hasPrefix("=== Blitz update ") }),
+              let arrow = header.range(of: " -> ") else { return nil }
+        let target = header[arrow.upperBound...].prefix { $0 != "," && $0 != " " }
+        guard !target.isEmpty, isNewer(remote: String(target), current: currentVersion),
+              let message = lastError(inLog: log) else { return nil }
+        return (String(header), String(target), message)
+    }
+
     nonisolated private static func readLog() -> String {
         (try? String(contentsOf: updateLogURL, encoding: .utf8)) ?? ""
     }
 
-    /// Arguments and environment for install.sh. The environment keeps the app's own,
-    /// drops install.sh's testing overrides, and sets a fixed system PATH.
+    /// Arguments and environment for install.sh. The environment is minimal: the user's
+    /// identity, home, temp folder and language from the app's own, a fixed system PATH,
+    /// and the variables install.sh reads. Nothing else of the app's environment (and so
+    /// none of install.sh's testing overrides) reaches it.
     nonisolated static func installerInvocation(
         version: String,
         installDirectory: URL,
+        appPID: pid_t,
         environment: [String: String]
     ) -> (arguments: [String], environment: [String: String]) {
-        var env = environment
-        for key in ["BLITZ_HOME", "BLITZ_RELEASE_BASE_URL", "BLITZ_SETUP_SCRIPT", "BLITZ_SETUP_NO_LAUNCH"] {
-            env.removeValue(forKey: key)
+        var env: [String: String] = [:]
+        for key in ["HOME", "USER", "LOGNAME", "TMPDIR", "LANG"] {
+            if let value = environment[key] { env[key] = value }
         }
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
         env["BLITZ_INSTALL_DIR"] = installDirectory.path
+        env["BLITZ_APP_PID"] = String(appPID)
         env["BLITZ_UPDATE_CONTEXT"] = "auto-update"
         return (["--version", "v\(version)", "--open"], env)
     }
@@ -324,6 +421,7 @@ final class AutoUpdateManager {
         let invocation = Self.installerInvocation(
             version: version,
             installDirectory: app.deletingLastPathComponent(),
+            appPID: getpid(),
             environment: ProcessInfo.processInfo.environment
         )
         return try Self.spawnDetached(
@@ -388,12 +486,18 @@ final class AutoUpdateManager {
         return pid
     }
 
-    /// Waits off the main thread; returns the exit code, or -1 if killed by a signal.
-    nonisolated private static func waitForExit(of pid: pid_t) async -> Int32 {
+    /// Waits off the main thread; returns the exit code, -1 if killed by a signal, or
+    /// nil if waitpid failed (the status is unknown, which is not success).
+    nonisolated private static func waitForExit(of pid: pid_t) async -> Int32? {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 var status: Int32 = 0
-                while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+                var rc: pid_t
+                repeat { rc = waitpid(pid, &status, 0) } while rc == -1 && errno == EINTR
+                guard rc == pid else {
+                    continuation.resume(returning: nil)
+                    return
+                }
                 let exited = (status & 0x7f) == 0
                 continuation.resume(returning: exited ? (status >> 8) & 0xff : -1)
             }
@@ -446,7 +550,7 @@ final class AutoUpdateManager {
     }
 
     /// Simple semver comparison (major.minor.patch).
-    private static func isNewer(remote: String, current: String) -> Bool {
+    nonisolated static func isNewer(remote: String, current: String) -> Bool {
         let parse = { (v: String) -> [Int] in
             v.trimmingCharacters(in: .whitespaces)
              .replacingOccurrences(of: "v", with: "")

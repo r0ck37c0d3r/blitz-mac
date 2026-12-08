@@ -1,13 +1,41 @@
 import SwiftUI
 import WebKit
 
+/// The Apple ID sheet. Opens on the consent notice when `startsWithNotice`; Allow
+/// either finishes (`onAllow` returns true: a stored session was reused) or moves
+/// on to the sign-in page.
 struct AppleIDLoginSheet: View {
     var subtitle: String = "Sign in to App Store Connect to authenticate your Apple ID session."
+    var startsWithNotice: Bool = false
+    var onAllow: () -> Bool = { false }
+    var onNotNow: () -> Void = {}
     var onSessionCaptured: (IrisSession) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var isLoading = true
+    @State private var showsNotice: Bool?
 
     var body: some View {
+        if showsNotice ?? startsWithNotice {
+            AppleWebSessionNoticeView(
+                onAllow: {
+                    if onAllow() {
+                        dismiss()
+                    } else {
+                        showsNotice = false
+                    }
+                },
+                onNotNow: {
+                    onNotNow()
+                    dismiss()
+                }
+            )
+            .frame(width: 520)
+        } else {
+            signInPage
+        }
+    }
+
+    private var signInPage: some View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
@@ -44,6 +72,40 @@ struct AppleIDLoginSheet: View {
         }
         .frame(width: 520, height: 620)
         .onAppear { irisLog("AppleIDLoginSheet: sheet appeared") }
+    }
+}
+
+/// The one-time consent notice for Apple ID web session features. Shown as the
+/// first page of the Apple ID sheet and when the setting is turned on in Settings.
+struct AppleWebSessionNoticeView: View {
+    var onAllow: () -> Void
+    var onNotNow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "person.badge.key")
+                    .font(.title)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 32)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(AppleWebSessionNotice.title)
+                        .font(.headline)
+                    Text(AppleWebSessionNotice.body)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            HStack {
+                Spacer()
+                Button(AppleWebSessionNotice.notNowButton, action: onNotNow)
+                    .keyboardShortcut(.cancelAction)
+                Button(AppleWebSessionNotice.allowButton, action: onAllow)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
     }
 }
 

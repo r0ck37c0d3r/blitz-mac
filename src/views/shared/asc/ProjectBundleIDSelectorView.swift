@@ -62,6 +62,9 @@ struct ProjectBundleIDSelectorView: View {
         }
 
         if asc.app == nil {
+            if let lookupError = asc.appLookupError {
+                return lookupError.message
+            }
             if let currentBundleId {
                 return "No App Store Connect app was found for \(currentBundleId). Select or enter another bundle ID, or register a new one."
             }

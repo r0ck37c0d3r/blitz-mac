@@ -55,7 +55,33 @@ private func mode(_ url: URL) throws -> Int? {
     #expect(try fm.contentsOfDirectory(atPath: elsewhere.path) == ["real.json"])
 }
 
-@Test func userFileBackupSkipsIdenticalContentsAndKeepsNewestThree() throws {
+@Test func userFileBackupOfSymlinkTakesTheTargetsMode() throws {
+    let fm = FileManager.default
+    let (dir, file) = try makeBackupFixture()
+    defer { try? fm.removeItem(at: dir) }
+    let target = dir.appendingPathComponent("dotfiles-zshrc")
+    try "export TOKEN=x\n".write(to: target, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+    try fm.createSymbolicLink(at: file, withDestinationURL: target)
+
+    let backup = try #require(try UserFileBackup.backUp(file))
+    #expect(try mode(backup) == 0o600)
+
+    // Special bits are never copied onto a backup.
+    let plain = dir.appendingPathComponent("plain.sh")
+    try "echo".write(to: plain, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o4750], ofItemAtPath: plain.path)
+    let plainBackup = try #require(try UserFileBackup.backUp(plain))
+    #expect(try mode(plainBackup) == 0o750)
+}
+
+@Test func userFileBackupPruningKeepsTheOldestAndNewestTwo() {
+    let names = (1...5).map { URL(fileURLWithPath: "/x/f.blitz-backup-2020010\($0)-120000") }
+    #expect(UserFileBackup.prunable(Array(names.prefix(3))).isEmpty)
+    #expect(UserFileBackup.prunable(names) == [names[1], names[2]])
+}
+
+@Test func userFileBackupSkipsIdenticalContentsAndKeepsOldestPlusNewest() throws {
     let fm = FileManager.default
     let (dir, file) = try makeBackupFixture()
     defer { try? fm.removeItem(at: dir) }
@@ -83,7 +109,8 @@ private func mode(_ url: URL) throws -> Int? {
     let kept = UserFileBackup.backups(of: file)
     #expect(kept.count == UserFileBackup.keepPerFile)
     #expect(kept.last == fresh)
-    #expect(kept.map(\.lastPathComponent) == ["\(prefix)20200103-120000", "\(prefix)20200104-120000", fresh.lastPathComponent])
+    // The oldest (the pre-Blitz original) survives any number of later rewrites.
+    #expect(kept.map(\.lastPathComponent) == ["\(prefix)20200101-120000", "\(prefix)20200104-120000", fresh.lastPathComponent])
     for name in unrelated {
         #expect(fm.fileExists(atPath: dir.appendingPathComponent(name).path))
     }

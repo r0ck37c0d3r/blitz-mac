@@ -204,3 +204,36 @@ extension ASCManager {
         return nil
     }
 }
+
+extension ASCSubmissionHistoryEvent {
+    /// Apple's current state of the review submission behind a "Submitted" event
+    /// (for example "Unresolved Issues", "Complete"), so the history shows how the
+    /// submission went, not only that it was sent. Nil for other events and for
+    /// states that add nothing to "Submitted".
+    var submissionStatusLabel: String? {
+        guard source == .reviewSubmission else { return nil }
+        return Self.submissionStatusLabel(forAppleState: appleState)
+    }
+
+    static func submissionStatusLabel(forAppleState state: String?) -> String? {
+        let normalized = (state ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch normalized {
+        case "", "READY_FOR_REVIEW":
+            return nil
+        case "WAITING_FOR_REVIEW":
+            return "Waiting for Review"
+        case "IN_REVIEW":
+            return "In Review"
+        case "UNRESOLVED_ISSUES":
+            return "Unresolved Issues"
+        case "CANCELING":
+            return "Withdrawing"
+        case "COMPLETING":
+            return "Completing"
+        case "COMPLETE":
+            return "Complete"
+        default:
+            return normalized.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}

@@ -39,8 +39,19 @@ private actor FakeBackend: DeviceToolBackend {
     var calls: [String] = []
     var failOn: String?
     var describeOutput = describeFixture
+    /// Number of describe calls that fail before one succeeds.
+    var describeFailures = 0
+    var describeError: Error = ProcessRunner.ProcessError(command: "idb", exitCode: 1, stderr: "accessibility service did not answer within 5.0s")
+    var terminateError: Error?
+    /// Pixel size of the PNG `screenshot` writes.
+    var screenshotPixels = CGSize(width: 1179, height: 2556)
 
     func setFailOn(_ name: String?) { failOn = name }
+    func setDescribeFailures(_ count: Int, error: Error? = nil) {
+        describeFailures = count
+        if let error { describeError = error }
+    }
+    func setTerminateError(_ error: Error?) { terminateError = error }
 
     private func record(_ call: String) throws {
         calls.append(call)
@@ -60,18 +71,42 @@ private actor FakeBackend: DeviceToolBackend {
     func pressKey(udid: String, keycode: Int) async throws { try record("key \(keycode)") }
     func describeAll(udid: String) async throws -> String {
         try record("describe")
+        if describeFailures > 0 {
+            describeFailures -= 1
+            throw describeError
+        }
         return describeOutput
     }
     func launchApp(udid: String, bundleId: String, relaunch: Bool) async throws -> String {
         try record("launch \(bundleId) \(relaunch)")
         return "\(bundleId): 4242\n"
     }
-    func terminateApp(udid: String, bundleId: String) async throws { try record("terminate \(bundleId)") }
+    func terminateApp(udid: String, bundleId: String) async throws {
+        try record("terminate \(bundleId)")
+        if let terminateError { throw terminateError }
+    }
     func listApps(udid: String) async throws -> String {
         try record("listapps")
         return listAppsFixture
     }
-    func screenshot(udid: String, to path: String) async throws { try record("screenshot") }
+    func screenshot(udid: String, to path: String) async throws {
+        try record("screenshot")
+        try writePNG(width: Int(screenshotPixels.width), height: Int(screenshotPixels.height), to: URL(fileURLWithPath: path))
+    }
+}
+
+private func writePNG(width: Int, height: Int, to url: URL) throws {
+    guard let context = CGContext(
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else { throw CocoaError(.fileWriteUnknown) }
+    context.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    guard let image = context.makeImage(),
+          let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+        throw CocoaError(.fileWriteUnknown)
+    }
+    try png.write(to: url)
 }
 
 private actor GestureLog {
@@ -79,7 +114,8 @@ private actor GestureLog {
     func append(_ event: GestureVisualizationEvent) { events.append(event) }
 }
 
-private let target = DeviceTarget(udid: "6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B", screenPoints: CGSize(width: 393, height: 852))
+private let target = DeviceTarget(udid: "6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B", screenPoints: CGSize(width: 393, height: 852), name: "iPhone 16")
+private let deviceLine = "Device: iPhone 16 (6A1F0C2E-3B4D-4E5F-8A9B-0C1D2E3F4A5B)"
 
 private func makeRunner(_ backend: FakeBackend, _ log: GestureLog) -> DeviceToolRunner {
     var runner = DeviceToolRunner(backend: backend, recordGesture: { await log.append($0) })
@@ -258,7 +294,7 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     let result = await makeRunner(backend, log).run(tool: "device_tap", arguments: ["x": 120, "y": 240], target: target)
 
     #expect(!isError(result))
-    #expect(text(of: result) == "Tapped (120, 240)")
+    #expect(text(of: result) == "Tapped (120, 240)\n" + deviceLine)
     #expect(await backend.calls == ["tap 120 240"])
     let events = await log.events
     #expect(events.count == 1)
@@ -297,8 +333,9 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     let backend = FakeBackend()
     let result = await makeRunner(backend, GestureLog()).run(tool: "device_tap", arguments: ["label": "Email"], target: target)
     #expect(!isError(result))
-    #expect(await backend.calls == ["describe", "tap 196 220"])
-    #expect(text(of: result).hasPrefix("Tapped (196.5, 220) on TextField \"Email\""))
+    // The centre (196.5, 220) is rounded to the whole point idb is sent, and reported as sent.
+    #expect(await backend.calls == ["describe", "tap 197 220"])
+    #expect(text(of: result).hasPrefix("Tapped (197, 220) on TextField \"Email\""))
 
     let missing = await makeRunner(backend, GestureLog()).run(tool: "device_tap", arguments: ["label": "Nope"], target: target)
     #expect(isError(missing))
@@ -381,7 +418,7 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     let apps = await runner.run(tool: "device_list_apps", arguments: [:], target: target)
     #expect(text(of: apps).contains("Demo — com.example.demo"))
     let terminate = await runner.run(tool: "device_terminate_app", arguments: ["bundleId": "com.example.demo"], target: target)
-    #expect(text(of: terminate) == "Terminated com.example.demo")
+    #expect(text(of: terminate) == "Terminated com.example.demo\n" + deviceLine)
 }
 
 // MARK: - Typing
@@ -444,7 +481,7 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 1179, height: 2556), screenPoints: CGSize(width: 393, height: 852)) == (852, true))
     #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 2556, height: 1179), screenPoints: CGSize(width: 393, height: 852)) == (852, true))
     #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 750, height: 1334), screenPoints: CGSize(width: 375, height: 667)) == (667, true))
-    #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 750, height: 1334), screenPoints: nil) == (445, false))
+    #expect(DeviceToolRunner.scaledLongSide(pixelSize: CGSize(width: 750, height: 1334), screenPoints: nil) == (1334, false))
 
     let url = FileManager.default.temporaryDirectory.appendingPathComponent("blitz-scale-test-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(at: url) }
@@ -461,4 +498,185 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
     let scaled = try #require(DeviceToolRunner.scaledScreenshot(atPath: url.path, screenPoints: CGSize(width: 375, height: 667)))
     #expect(scaled.width == 375 && scaled.height == 667)
     #expect(scaled.onePixelPerPoint)
+}
+
+// MARK: - Selection
+
+private func sim(_ udid: String, _ name: String, booted: Bool) -> SimulatorInfo {
+    SimulatorInfo(udid: udid, name: name, state: booted ? "Booted" : "Shutdown", deviceTypeIdentifier: nil, lastBootedAt: nil)
+}
+
+@Test func selectionIsKeptWhileTheDeviceStaysBooted() {
+    let list = [sim("A", "iPhone 16", booted: true), sim("B", "My Test Phone", booted: true), sim("C", "iPhone 17", booted: false)]
+    // An explicit selection of a device with an unknown name stays selected.
+    #expect(SimulatorManager.resolveSelection(current: "B", simulators: list) == "B")
+    #expect(SimulatorManager.resolveSelection(current: "A", simulators: list) == "A")
+    // No selection, or it is no longer booted (or gone): auto-pick, supported models first.
+    #expect(SimulatorManager.resolveSelection(current: nil, simulators: list) == "A")
+    #expect(SimulatorManager.resolveSelection(current: "C", simulators: list) == "A")
+    #expect(SimulatorManager.resolveSelection(current: "Z", simulators: list) == "A")
+    // Only unknown models booted: one of them is picked rather than none.
+    #expect(SimulatorManager.resolveSelection(current: nil, simulators: [sim("B", "iPad Pro 13-inch (M5)", booted: true)]) == "B")
+    #expect(SimulatorManager.resolveSelection(current: "A", simulators: [sim("A", "iPhone 16", booted: false)]) == nil)
+}
+
+@Test func everyDeviceToolResultNamesTheDevice() async {
+    let backend = FakeBackend()
+    let runner = makeRunner(backend, GestureLog())
+    let describe = await runner.run(tool: "device_describe_screen", arguments: [:], target: target)
+    #expect(text(of: describe).hasSuffix(deviceLine))
+    await backend.setFailOn("tap")
+    let failed = await runner.run(tool: "device_tap", arguments: ["x": 1, "y": 1], target: target)
+    #expect(isError(failed))
+    #expect(text(of: failed).hasSuffix(deviceLine))
+    let unnamed = DeviceTarget(udid: target.udid, screenPoints: nil)
+    let other = await runner.run(tool: "device_press_button", arguments: ["button": "home"], target: unnamed)
+    #expect(text(of: other).hasSuffix("(\(target.udid))"))
+}
+
+@Test func tapCoordinatesAreRoundedNotTruncated() async {
+    let backend = FakeBackend()
+    let result = await makeRunner(backend, GestureLog()).run(tool: "device_tap", arguments: ["x": 120.6, "y": 240.4], target: target)
+    #expect(await backend.calls == ["tap 121 240"])
+    #expect(text(of: result).hasPrefix("Tapped (121, 240)"))
+    #expect(IDBClient.wholePoint(196.5) == 197)
+    #expect(IDBClient.wholePoint(10.49) == 10)
+}
+
+// MARK: - Model sizes
+
+@Test func modelSizesNeedAnExactMatch() throws {
+    #expect(!SimulatorConfigDatabase.nameContainsModel("iPhone 17e", "iPhone 17"))
+    #expect(SimulatorConfigDatabase.nameContainsModel("RD iPhone 17 Pro Max", "iPhone 17 Pro Max"))
+    #expect(SimulatorConfigDatabase.nameContainsModel("iPhone 17 (2)", "iPhone 17"))
+    #expect(!SimulatorConfigDatabase.isSupported("iPhone 17e"))
+    #expect(SimulatorConfigDatabase.isSupported("iPhone 17 Pro"))
+
+    #expect(SimulatorConfigDatabase.exactConfig(name: "iPhone 17e", deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17e") == nil)
+    #expect(SimulatorConfigDatabase.exactConfig(name: "iPad Pro 13-inch (M5)", deviceTypeIdentifier: nil) == nil)
+    let renamed = try #require(SimulatorConfigDatabase.exactConfig(
+        name: "RD iPhone 17 Pro Max", deviceTypeIdentifier: "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"))
+    #expect(renamed.widthPoints == 440 && renamed.heightPoints == 956)
+    #expect(SimulatorConfigDatabase.exactConfig(name: "iPhone Air", deviceTypeIdentifier: nil)?.widthPoints == 420)
+}
+
+// MARK: - Screenshot
+
+@Test func screenshotTakesThePointSizeFromTheAccessibilityTree() async throws {
+    let backend = FakeBackend()
+    var runner = makeRunner(backend, GestureLog())
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("blitz-shot-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    runner.screenshotDirectory = folder
+
+    // No model size known, but the tree's Application frame is 393x852.
+    let unknownModel = DeviceTarget(udid: target.udid, screenPoints: nil, name: "iPhone 17e")
+    let result = await runner.run(tool: "device_screenshot", arguments: [:], target: unknownModel)
+    #expect(!isError(result))
+    #expect(text(of: result).contains("Image: 393x852 pixels, one pixel per iOS point"))
+    #expect(text(of: result).hasSuffix("Device: iPhone 17e (\(target.udid))"))
+
+    // Tree unavailable and no exact model: full size, and pixels are not tap points.
+    await backend.setDescribeFailures(1)
+    let unscaled = await runner.run(tool: "device_screenshot", arguments: [:], target: unknownModel)
+    #expect(text(of: unscaled).contains("Image: 1179x2556 pixels, full resolution"))
+    #expect(text(of: unscaled).contains("not tap points"))
+}
+
+@Test func oldScreenshotsAreRemoved() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("blitz-shot-age-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let old = folder.appendingPathComponent("screenshot-1.png")
+    let recent = folder.appendingPathComponent("screenshot-2.png")
+    let other = folder.appendingPathComponent("notes.txt")
+    for file in [old, recent, other] { try Data("x".utf8).write(to: file) }
+    let now = Date()
+    try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-2 * 86_400)], ofItemAtPath: old.path)
+    try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-2 * 86_400)], ofItemAtPath: other.path)
+    DeviceToolRunner.removeOldScreenshots(in: folder, now: now)
+    #expect(!FileManager.default.fileExists(atPath: old.path))
+    #expect(FileManager.default.fileExists(atPath: recent.path))
+    #expect(FileManager.default.fileExists(atPath: other.path))
+}
+
+// MARK: - Terminate
+
+private let nothingToTerminate = ProcessRunner.ProcessError(
+    command: "xcrun simctl terminate", exitCode: 3,
+    stderr: "An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=3):\nSimulator device failed to terminate com.example.demo.\nfound nothing to terminate"
+)
+
+@Test func terminatingAnAppThatIsNotRunningSucceeds() async {
+    let backend = FakeBackend()
+    await backend.setTerminateError(nothingToTerminate)
+    let runner = makeRunner(backend, GestureLog())
+
+    let notRunning = await runner.run(tool: "device_terminate_app", arguments: ["bundleId": "com.example.demo"], target: target)
+    #expect(!isError(notRunning))
+    #expect(text(of: notRunning).hasPrefix("com.example.demo was not running"))
+
+    let notInstalled = await runner.run(tool: "device_terminate_app", arguments: ["bundleId": "com.example.missing"], target: target)
+    #expect(isError(notInstalled))
+    #expect(text(of: notInstalled).contains("not installed"))
+
+    // In a batch, "not running" does not stop the actions that follow.
+    let batch = await runner.run(tool: "device_run_actions", arguments: [
+        "actions": [
+            ["action": "terminate_app", "bundleId": "com.example.demo"],
+            ["action": "launch_app", "bundleId": "com.example.demo"],
+        ],
+    ], target: target)
+    #expect(!isError(batch))
+    #expect(text(of: batch).contains("2. Launched com.example.demo"))
+
+    await backend.setTerminateError(ProcessRunner.ProcessError(command: "xcrun simctl terminate", exitCode: 148, stderr: "Invalid device"))
+    let other = await runner.run(tool: "device_terminate_app", arguments: ["bundleId": "com.example.demo"], target: target)
+    #expect(isError(other))
+    #expect(text(of: other).contains("Invalid device"))
+}
+
+// MARK: - Describe retry
+
+@Test func describeIsAskedTwiceWhenTheAccessibilityServiceIsLate() async {
+    let backend = FakeBackend()
+    await backend.setDescribeFailures(1)
+    let runner = makeRunner(backend, GestureLog())
+    let result = await runner.run(tool: "device_describe_screen", arguments: [:], target: target)
+    #expect(!isError(result))
+    #expect(await backend.calls == ["describe", "describe"])
+
+    await backend.setDescribeFailures(2)
+    let failed = await runner.run(tool: "device_describe_screen", arguments: [:], target: target)
+    #expect(isError(failed))
+    #expect(text(of: failed).contains("did not answer within 5.0s"))
+
+    // A command Blitz itself stopped at its timeout is not repeated.
+    let timedOut = FakeBackend()
+    await timedOut.setDescribeFailures(1, error: ProcessRunner.TimeoutError(command: "idb ui describe-all", seconds: 25))
+    _ = await makeRunner(timedOut, GestureLog()).run(tool: "device_describe_screen", arguments: [:], target: target)
+    #expect(await timedOut.calls == ["describe"])
+}
+
+// MARK: - idb shell retry rule
+
+@Test func onlyADeadReusedShellIsRetried() {
+    let exited = IDBShellSession.Failure.shellExited(command: "ui tap 1 1 --json", status: 1, message: "")
+    #expect(IDBClient.shouldRetryOnFreshShell(after: exited, sessionWasReused: true))
+    #expect(!IDBClient.shouldRetryOnFreshShell(after: exited, sessionWasReused: false))
+    #expect(IDBClient.shouldRetryOnFreshShell(after: IDBShellSession.Failure.unusable(command: "x"), sessionWasReused: true))
+    #expect(!IDBClient.shouldRetryOnFreshShell(after: IDBShellSession.Failure.timedOut(command: "x", seconds: 15), sessionWasReused: true))
+    #expect(!IDBClient.shouldRetryOnFreshShell(after: IDBShellSession.Failure.commandFailed(command: "x", message: "m"), sessionWasReused: true))
+    #expect(!IDBClient.shouldRetryOnFreshShell(after: CocoaError(.fileNoSuchFile), sessionWasReused: true))
+}
+
+// MARK: - Keyboard passthrough
+
+@Test func keysIdbCannotTypeAreNotConsumed() {
+    #expect(SimulatorKeyForwarder.key(forCharacters: "a") == .text("a"))
+    #expect(SimulatorKeyForwarder.key(forCharacters: "é") == nil)
+    #expect(SimulatorKeyForwarder.key(forCharacters: "\u{F700}") == nil)
+    #expect(SimulatorKeyForwarder.key(forCharacters: "") == nil)
+    #expect(SimulatorKeyForwarder.key(forCharacters: nil) == nil)
 }

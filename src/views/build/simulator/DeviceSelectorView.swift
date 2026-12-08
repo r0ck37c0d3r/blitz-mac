@@ -4,8 +4,11 @@ struct DeviceSelectorView: View {
     @Bindable var appState: AppState
 
     private var supportedSimulators: [SimulatorInfo] {
+        // Supported models, plus any booted or selected device (an agent can select
+        // any booted simulator).
         appState.simulatorManager.simulators.filter {
-            SimulatorConfigDatabase.isSupported($0.name)
+            SimulatorConfigDatabase.isSupported($0.name) || $0.isBooted
+                || $0.udid == appState.simulatorManager.bootedDeviceId
         }
     }
 

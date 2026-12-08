@@ -61,16 +61,23 @@ run() {
     local config="$1" app
     app="$(app_path "$config")"
     cd "$ROOT"
-    bash scripts/bundle.sh "$config"
+    # Compile first, with the same commands bundle.sh runs: a build error stops
+    # here and the running app keeps running. bundle.sh deletes and rewrites the
+    # bundle, so it runs only after the app quit; its own swift build is then a no-op.
+    swift build -c "$config" --product Blitz
+    swift build -c "$config" --product blitz-macos-mcp
     quit_app "$app"
+    bash scripts/bundle.sh "$config"
     warn_other_blitz "$app"
     # -n: without it, open may just activate another running app with the same
     # bundle id (an installed /Applications/Blitz.app) instead of launching this bundle.
     open -n "$app"
 }
 
+[ $# -le 1 ] || { usage >&2; exit 2; }
+
 case "${1:-debug}" in
-    debug|release) [ $# -le 1 ] || { usage >&2; exit 2; }; run "${1:-debug}" ;;
+    debug|release) run "${1:-debug}" ;;
     stop)
         rc=0
         quit_app "$(app_path debug)" || rc=1
