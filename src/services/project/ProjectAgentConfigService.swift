@@ -305,7 +305,7 @@ struct ProjectAgentConfigService {
             .map { "\"\(Self.escapeTOMLString($0))\"" }
             .joined(separator: ", ")
         let codexProjectDocFallbackLine = includeProjectDocFallback
-            ? "project_doc_fallback_filenames = [\".claude/rules/blitz.md\", \".claude/rules/teenybase.md\"]"
+            ? "project_doc_fallback_filenames = [\".claude/rules/blitz.md\"]"
             : ""
         let codexProjectDocMaxBytesLine = includeProjectDocFallback ? "project_doc_max_bytes = 65536" : ""
         let toml = """
@@ -510,11 +510,6 @@ struct ProjectAgentConfigService {
 
         let blitzRules = rulesDir.appendingPathComponent("blitz.md")
         try? Self.blitzRulesContent().write(to: blitzRules, atomically: true, encoding: .utf8)
-
-        if let teenybaseRulesContent = Self.teenybaseRulesContent() {
-            let teenybaseRules = rulesDir.appendingPathComponent("teenybase.md")
-            try? teenybaseRulesContent.write(to: teenybaseRules, atomically: true, encoding: .utf8)
-        }
 
         ensureReviewerAgent(projectDir: projectDir)
         ensureProjectSkills(projectDir: projectDir)
@@ -736,15 +731,6 @@ struct ProjectAgentConfigService {
               let content = try? String(contentsOf: url, encoding: .utf8) else {
             return "# Blitz MCP Integration\n"
         }
-        return content
-    }
-
-    private static func teenybaseRulesContent() -> String? {
-        guard let url = Bundle.appResources.url(forResource: "teenybase-rules", withExtension: "md"),
-              let content = try? String(contentsOf: url, encoding: .utf8) else {
-            return nil
-        }
-
         return content
     }
 }

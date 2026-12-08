@@ -176,7 +176,7 @@ struct ASCWebView: NSViewRepresentable {
             })()
             """
 
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 webView.evaluateJavaScript(js) { [weak self] result, error in
                     let email = result as? String
                     irisLog("extractCookies: fetched email=\(email ?? "nil") error=\(error?.localizedDescription ?? "none")")

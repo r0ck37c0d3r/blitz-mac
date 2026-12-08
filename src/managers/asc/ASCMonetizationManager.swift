@@ -193,7 +193,7 @@ extension ASCManager {
                     }) {
                         // Pricing loop: 0.2 → 0.8 (bulk of the time)
                         createProgressMessage = "Setting prices (0/175)…"
-                        try await service.setSubscriptionPrice(subscriptionId: sub.id, pricePointId: match.id) { done, total in
+                        try await service.setSubscriptionPrice(subscriptionId: sub.id, pricePointId: match.id) { [weak self] done, total in
                             Task { @MainActor [weak self] in
                                 self?.createProgressMessage = "Setting prices (\(done)/\(total))…"
                                 self?.createProgress = 0.2 + 0.6 * (Double(done) / Double(total))
