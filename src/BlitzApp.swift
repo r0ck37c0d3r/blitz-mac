@@ -8,7 +8,6 @@ final class BlitzAppDelegate: NSObject, NSApplicationDelegate {
         Log("launch_log=\(BlitzPaths.launchLogFile.path)")
         AppWallService.logConfigurationStatus()
         AppRelaunchService.shared.clearPendingRestart()
-        AnalyticsService.trackAppLaunch()
         if let fileMenu = NSApp.mainMenu?.item(withTitle: "File") {
             fileMenu.title = "Project"
         }
@@ -187,7 +186,10 @@ final class MCPBootstrap {
     }
 
     private func installASCEnvironment(settings: SettingsService) {
-        try? ASCAuthBridge().installCLIShims()
+        let bridge = ASCAuthBridge()
+        bridge.tightenCredentialFilePermissions()
+        BuildPipelineService.tightenSigningFilePermissions()
+        try? bridge.installCLIShims()
         try? ShellIntegrationService().sync(enabled: settings.enableASCShellIntegration)
     }
 

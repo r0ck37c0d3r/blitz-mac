@@ -121,6 +121,22 @@ actor BuildPipelineService {
 
     private let fm = FileManager.default
 
+    /// Sets each `signing/<bundleId>/` directory to 0700 and the private keys
+    /// and `.p12` bundles in it to 0600, for files written by earlier builds.
+    static func tightenSigningFilePermissions(signingRoot: URL = BlitzPaths.signing) {
+        let fm = FileManager.default
+        guard let bundleDirs = try? fm.contentsOfDirectory(at: signingRoot, includingPropertiesForKeys: nil) else {
+            return
+        }
+        for dir in bundleDirs {
+            PrivateFile.tighten(dir)
+            let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+            for file in files where file.pathExtension == "key" || file.pathExtension == "p12" {
+                PrivateFile.tighten(file)
+            }
+        }
+    }
+
     private func signingStateURL(bundleId: String) -> URL {
         return BlitzPaths.signing(bundleId: bundleId).appendingPathComponent("signing-state.json")
     }
@@ -391,12 +407,13 @@ actor BuildPipelineService {
         emit: (String) -> Void
     ) async throws -> String {
         let signingDir = BlitzPaths.signing(bundleId: bundleId)
-        try fm.createDirectory(at: signingDir, withIntermediateDirectories: true)
+        try PrivateFile.ensureDirectory(signingDir)
 
         let keyPath = signingDir.appendingPathComponent("\(filePrefix).key").path
         let csrPath = signingDir.appendingPathComponent("\(filePrefix).csr").path
 
-        // Generate private key
+        // Generate private key into a file that is already 0600 (openssl reuses it)
+        try PrivateFile.createEmpty(at: URL(fileURLWithPath: keyPath))
         try await ProcessRunner.run("openssl", arguments: [
             "genrsa", "-out", keyPath, "2048"
         ], timeout: 30)
@@ -432,6 +449,7 @@ actor BuildPipelineService {
             // security cannot import, and empty passwords also fail.
             let p12Path = signingDir.appendingPathComponent("\(filePrefix).p12").path
             let p12Pass = "blitz-\(bundleId.hashValue & 0x7FFFFFFF)"
+            try PrivateFile.createEmpty(at: URL(fileURLWithPath: p12Path))
             try await ProcessRunner.run("openssl", arguments: [
                 "pkcs12", "-export",
                 "-inkey", keyPath, "-in", pemPath,
@@ -1030,9 +1048,9 @@ actor BuildPipelineService {
         // Place .p8 key for altool/notarytool
         let keyDir = fm.homeDirectoryForCurrentUser
             .appendingPathComponent(".appstoreconnect/private_keys")
-        try fm.createDirectory(at: keyDir, withIntermediateDirectories: true)
+        try PrivateFile.ensureDirectory(keyDir)
         let keyPath = keyDir.appendingPathComponent("AuthKey_\(keyId).p8")
-        try privateKeyPEM.write(to: keyPath, atomically: true, encoding: .utf8)
+        try PrivateFile.write(Data(privateKeyPEM.utf8), to: keyPath)
         emit("API key placed at \(keyPath.path)")
 
         // Upload using xcrun altool

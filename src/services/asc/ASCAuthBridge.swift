@@ -68,19 +68,34 @@ struct ASCAuthBridge {
         ]
     }
 
-    func shellExportCommands(forLaunchPath launchPath: String?) -> [String] {
+    /// Shell assignments to put in front of an agent command typed into an
+    /// external terminal (`PATH='~/.blitz/bin':"$PATH" claude`), so only the
+    /// agent process sees them. Same rule as `environmentOverrides`; they hold
+    /// no secrets. Works in bash, zsh and fish 3.1+ (fish joins a quoted
+    /// `$PATH` with colons).
+    func agentCommandAssignments(forLaunchPath launchPath: String?) -> [String] {
         guard shouldInjectEnvironment(forLaunchPath: launchPath) else {
             return []
         }
 
         prepareEnvironment()
         return [
-            "export PATH=\(shellQuote(binDirectory.path)):\"$PATH\"",
+            "PATH=\(shellQuote(binDirectory.path)):\"$PATH\"",
         ]
     }
 
     func syncStoredCredentials() throws {
-        try syncCredentials(ASCCredentials.load())
+        try syncCredentials(ASCCredentials.load(blitzRoot: blitzRoot))
+    }
+
+    /// Sets credential files left readable by others (by builds before
+    /// `PrivateFile`) to 0600 and `asc-agent/` to 0700. Run at launch.
+    func tightenCredentialFilePermissions() {
+        PrivateFile.tighten(ASCCredentials.credentialsURL(blitzRoot: blitzRoot))
+        PrivateFile.tighten(bridgeDirectory)
+        PrivateFile.tighten(configURL)
+        PrivateFile.tighten(privateKeyURL)
+        PrivateFile.tighten(webSessionURL)
     }
 
     func syncCredentials(_ credentials: ASCCredentials?) throws {
@@ -97,8 +112,7 @@ struct ASCAuthBridge {
     /// Write web session data to a file so CLI scripts can read it without Keychain popups.
     func syncWebSession(_ data: Data) throws {
         try ensureBridgeDirectory()
-        try data.write(to: webSessionURL, options: .atomic)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: webSessionURL.path)
+        try PrivateFile.write(data, to: webSessionURL)
     }
 
     func removeWebSession() {
@@ -124,18 +138,12 @@ struct ASCAuthBridge {
     }
 
     private func ensureBridgeDirectory() throws {
-        try fileManager.createDirectory(
-            at: bridgeDirectory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
-        try? fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bridgeDirectory.path)
+        try PrivateFile.ensureDirectory(bridgeDirectory)
     }
 
     private func writePrivateKey(_ privateKey: String) throws {
         let data = Data(privateKey.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
-        try data.write(to: privateKeyURL, options: .atomic)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: privateKeyURL.path)
+        try PrivateFile.write(data, to: privateKeyURL)
     }
 
     private func writeConfig(credentials: ASCCredentials) throws {
@@ -157,8 +165,7 @@ struct ASCAuthBridge {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(config)
-        try data.write(to: configURL, options: .atomic)
-        try? fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        try PrivateFile.write(data, to: configURL)
     }
 
     private func ensureBinDirectory() throws {

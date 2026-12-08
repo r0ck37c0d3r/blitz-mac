@@ -27,19 +27,25 @@ struct ASCCredentials: Codable {
         return String(basename[captureRange]).uppercased()
     }
 
-    static func load() -> ASCCredentials? {
-        let url = credentialsURL()
+    /// Reads `asc-credentials.json`, first setting it to 0600 if a build
+    /// before this one left it readable by others.
+    static func load(blitzRoot: URL = BlitzPaths.root) -> ASCCredentials? {
+        let url = credentialsURL(blitzRoot: blitzRoot)
+        PrivateFile.tighten(url)
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(ASCCredentials.self, from: data)
     }
 
-    func save() throws {
-        let url = Self.credentialsURL()
-        let dir = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    /// Writes `asc-credentials.json` as 0600 (it holds the API private key)
+    /// and syncs the agent copy in `asc-agent/`.
+    func save(blitzRoot: URL = BlitzPaths.root) throws {
+        let url = Self.credentialsURL(blitzRoot: blitzRoot)
+        // `~/.blitz` is shared with non-secret files: 0700 when created here,
+        // an existing directory keeps its mode.
+        try PrivateFile.ensureDirectory(url.deletingLastPathComponent(), tightenExisting: false)
         let data = try JSONEncoder().encode(self)
-        try data.write(to: url, options: .atomic)
-        try ASCAuthBridge().syncCredentials(self)
+        try PrivateFile.write(data, to: url)
+        try ASCAuthBridge(blitzRoot: blitzRoot).syncCredentials(self)
     }
 
     static func delete() {
@@ -48,9 +54,8 @@ struct ASCCredentials: Codable {
         ASCAuthBridge().cleanup()
     }
 
-    static func credentialsURL() -> URL {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        return home.appendingPathComponent(".blitz/asc-credentials.json")
+    static func credentialsURL(blitzRoot: URL = BlitzPaths.root) -> URL {
+        blitzRoot.appendingPathComponent("asc-credentials.json")
     }
 
     private static func cleanupLegacyPrivateKeys() {

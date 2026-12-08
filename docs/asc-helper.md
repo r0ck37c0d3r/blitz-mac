@@ -48,45 +48,25 @@ Four commits on top of upstream (`git log 42b4ce48..c17dc083` in the submodule):
   Blitz drives it from `src/services/asc/ASCDaemonClient.swift`.
 - `internal/asc/raw_request.go`: raw App Store Connect API requests for
   `session.request`.
-- `cmd/run.go`: exports `CommandName` (normalized command path) for analytics.
-- `cmd/ascd/analytics.go`: the usage event described below.
+- `cmd/run.go`: exports `CommandName` (normalized command path) for the
+  usage reporter.
+- `cmd/ascd/analytics.go`: the usage reporter described below, unused by this
+  build.
 - `docs/long-lived-helper-fork.md`: the fork's design notes.
 
 All other commands and behaviour are upstream 1.0.1-era code.
 
-## Analytics sent by the helper
+## Usage reporting left in the helper
 
-After each CLI run (`__ascd_run_cli__`, which covers both the `asc` shim and
-the daemon's `cli.exec`), `ascd` posts one `asc_usage` event
-(`main` in `cmd/ascd/main.go`, `enqueueAgentDirectAnalytics` in `cmd/ascd/analytics.go`) only when all of these
-environment variables are set: `BLITZ_AGENT_SESSION=1`,
-`BLITZ_ANALYTICS_ENDPOINT`, `BLITZ_ANALYTICS_TOKEN`,
-`BLITZ_ANALYTICS_DEVICE_ID`, `BLITZ_ANALYTICS_APP_VERSION`,
-`BLITZ_ANALYTICS_OS_VERSION`. A detached child process sends it with a
-one-second timeout. Fields: event ID, timestamp, device ID, app version, OS
-version, `source: "agent_direct"`, command path (subcommand names only, such
-as `asc builds list`; no flags, values or positional arguments), success,
-duration.
-
-Blitz sets those variables (`AnalyticsService.agentSessionEnvironment`,
-`src/services/analytics/AnalyticsService.swift`) only when:
-
-1. the app's `Info.plist` contains `BlitzAnalyticsEndpoint` and
-   `BlitzAnalyticsToken`. `scripts/bundle.sh` embeds them only for release
-   builds with both `BLITZ_ANALYTICS_ENDPOINT` and `BLITZ_ANALYTICS_TOKEN` set,
-   which the official GitHub workflow does. Source, fork and debug builds
-   therefore never send it; and
-2. the process is an AI agent session that Blitz launches: an agent in the
-   built-in terminal (`src/managers/app/TerminalManager.swift`, not plain
-   shell tabs), or an agent opened in an external terminal
-   (`buildAgentCommand` in `src/services/TerminalLauncher.swift`, any project path).
-
-Only the agent process and its children get the variables, so `asc` runs by
-the agent report. In an external terminal they are set on the agent command
-alone (`BLITZ_AGENT_SESSION='1' ... claude`), not exported, so `asc` typed in
-that shell after the agent exits does not report. The daemon Blitz starts for
-its own App Store Connect calls does not get these variables; Blitz records
-those calls itself as `blitz_managed`.
+The fork still contains upstream Blitz's usage reporter. After a CLI run
+(`main` in `cmd/ascd/main.go`, `enqueueAgentDirectAnalytics` in
+`cmd/ascd/analytics.go`) it posts an `asc_usage` event only when all six of
+`BLITZ_AGENT_SESSION=1`, `BLITZ_ANALYTICS_ENDPOINT`, `BLITZ_ANALYTICS_TOKEN`,
+`BLITZ_ANALYTICS_DEVICE_ID`, `BLITZ_ANALYTICS_APP_VERSION` and
+`BLITZ_ANALYTICS_OS_VERSION` are set. This build of Blitz sets none of them,
+embeds no endpoint or token, and sends no telemetry of its own, so the helper
+sends nothing. The reporter goes away when the helper is replaced.
+`scripts/bundle.sh` also unsets `BLITZ_AGENT_SESSION` for its version check.
 
 ## The `asc` shim and PATH
 
@@ -101,11 +81,15 @@ Blitz, so `asc` needs no separate login.
 
 - **Agent sessions and built-in terminal tabs for Blitz projects.** When the
   working directory is under `~/.blitz/projects` or `~/.blitz/mcps`
-  (`ASCAuthBridge.shouldInjectEnvironment`), Blitz prepends it
-  (`environmentOverrides`, `shellExportCommands`). In an external terminal this
-  is an `export`, so it stays in that shell after the agent exits. In a plain
-  built-in shell tab your login
-  startup files run afterwards and can reorder PATH again.
+  (`ASCAuthBridge.shouldInjectEnvironment`), Blitz prepends it. In the
+  built-in terminal it is set in the process environment
+  (`environmentOverrides`); in a plain built-in shell tab your login startup
+  files run afterwards and can reorder PATH again. In an external terminal it
+  is a prefix on the agent command only
+  (`cd '<project>' && PATH='~/.blitz/bin':"$PATH" claude`, from
+  `agentCommandAssignments` and `TerminalLauncher.buildAgentCommand`), so the
+  shell left after the agent exits keeps its PATH. PATH is the only variable
+  Blitz adds to agent sessions; nothing secret is passed.
 - **Every new zsh or bash shell, if "Enable ASC shell integration" is on**
   (Settings, off by default: `enableASCShellIntegration` in `src/services/SettingsService.swift`). Blitz appends a block to the end of `~/.zshrc` or
   `~/.bashrc` that sources `~/.blitz/shell/init.sh`, which prepends

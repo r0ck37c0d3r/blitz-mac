@@ -66,9 +66,9 @@ import Testing
     #expect(wrapper.contains(bridge.configURL.path))
     #expect(wrapper.contains("${SELF_DIR}/ascd"))
 
-    let shellExports = bridge.shellExportCommands(forLaunchPath: managedLaunchPath)
-    #expect(shellExports.contains { $0.contains("export PATH=") && $0.contains(bridge.binDirectory.path) })
-    #expect(shellExports.count == 1)
+    #expect(bridge.agentCommandAssignments(forLaunchPath: managedLaunchPath)
+        == ["PATH='\(bridge.binDirectory.path)':\"$PATH\""])
+    #expect(bridge.agentCommandAssignments(forLaunchPath: "/tmp/not-managed").isEmpty)
 
     let unrelatedEnv = bridge.environmentOverrides(forLaunchPath: "/tmp/not-managed")
     #expect(unrelatedEnv.isEmpty)

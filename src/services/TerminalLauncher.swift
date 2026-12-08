@@ -5,26 +5,23 @@ import CoreServices
 enum TerminalLauncher {
     /// Shell command line that an external terminal runs to start an agent.
     ///
-    /// `agentEnvironment` (the analytics session variables) is set only on the
-    /// agent's own command (`VAR='value' agent ...`), so the agent and its
-    /// children see it but the interactive shell left after the agent exits
-    /// does not.
+    /// The only variable Blitz adds is `PATH` (with `~/.blitz/bin` first, for
+    /// Blitz project paths), set as a prefix on the agent command
+    /// (`PATH='...':"$PATH" claude`). Nothing is exported, so the interactive
+    /// shell left after the agent exits is unchanged. The line holds no secrets.
     static func buildAgentCommand(
         projectPath: String?,
         agent: AIAgent,
         prompt: String? = nil,
         skipPermissions: Bool = false,
-        agentEnvironment: [String: String] = AnalyticsService.agentSessionEnvironment()
+        authBridge: ASCAuthBridge = ASCAuthBridge()
     ) -> String {
-        var segments = ASCAuthBridge().shellExportCommands(forLaunchPath: projectPath)
-
+        var segments: [String] = []
         if let path = projectPath {
             segments.append("cd \(shellQuote(path))")
         }
 
-        var parts = agentEnvironment
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key)=\(shellQuote($0.value))" }
+        var parts = authBridge.agentCommandAssignments(forLaunchPath: projectPath)
         parts.append(agent.cliCommand)
         if skipPermissions, let flag = agent.skipPermissionsFlag {
             parts.append(flag)

@@ -58,11 +58,6 @@ final class TerminalSession: Identifiable {
         for (key, value) in authEnvironment {
             env[key] = value
         }
-        if startupProcess != nil {
-            for (key, value) in AnalyticsService.agentSessionEnvironment() {
-                env[key] = value
-            }
-        }
         let envPairs = env.map { "\($0.key)=\($0.value)" }
 
         if let startupProcess {

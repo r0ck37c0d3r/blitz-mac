@@ -156,7 +156,6 @@ extension ASCManager {
             return
         }
 
-        let startedAt = Date()
         writeError = nil
 
         do {
@@ -191,24 +190,13 @@ extension ASCManager {
                 preferredVersionId: selectedVersion?.id,
                 preferredLocale: trimmedLocale
             )
-            AnalyticsService.trackBlitzManagedASCUsage(
-                commandType: "app_information.update",
-                success: true,
-                startedAt: startedAt
-            )
         } catch {
             writeError = error.localizedDescription
-            AnalyticsService.trackBlitzManagedASCUsage(
-                commandType: "app_information.update",
-                success: false,
-                startedAt: startedAt
-            )
         }
     }
 
     func updateAppInfoField(_ field: String, value: String) async {
         guard let service else { return }
-        let startedAt = Date()
         writeError = nil
 
         // Fields live on different ASC resources:
@@ -223,53 +211,23 @@ extension ASCManager {
                     appStoreVersions = try await service.fetchAppStoreVersions(appId: appId)
                     syncSelectedVersion(preferredVersionId: versionId)
                 }
-                AnalyticsService.trackBlitzManagedASCUsage(
-                    commandType: "app_information.update",
-                    success: true,
-                    startedAt: startedAt
-                )
             } catch {
                 writeError = error.localizedDescription
-                AnalyticsService.trackBlitzManagedASCUsage(
-                    commandType: "app_information.update",
-                    success: false,
-                    startedAt: startedAt
-                )
             }
         } else if field == "contentRightsDeclaration" {
             guard let appId = app?.id else { return }
             do {
                 try await service.patchApp(id: appId, fields: [field: value])
                 app = try await service.fetchApp(id: appId)
-                AnalyticsService.trackBlitzManagedASCUsage(
-                    commandType: "app_information.update",
-                    success: true,
-                    startedAt: startedAt
-                )
             } catch {
                 writeError = error.localizedDescription
-                AnalyticsService.trackBlitzManagedASCUsage(
-                    commandType: "app_information.update",
-                    success: false,
-                    startedAt: startedAt
-                )
             }
         } else if let infoId = appInfo?.id {
             do {
                 try await service.patchAppInfo(id: infoId, fields: [field: value])
                 appInfo = try? await service.fetchAppInfo(appId: app?.id ?? "")
-                AnalyticsService.trackBlitzManagedASCUsage(
-                    commandType: "app_information.update",
-                    success: true,
-                    startedAt: startedAt
-                )
             } catch {
                 writeError = error.localizedDescription
-                AnalyticsService.trackBlitzManagedASCUsage(
-                    commandType: "app_information.update",
-                    success: false,
-                    startedAt: startedAt
-                )
             }
         }
     }

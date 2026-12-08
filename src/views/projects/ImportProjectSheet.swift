@@ -250,7 +250,6 @@ struct ImportProjectSheet: View {
                 whitelistBlitzMCP: appState.settingsStore.whitelistBlitzMCPTools,
                 allowASCCLICalls: appState.settingsStore.allowASCCLICalls
             )
-            AnalyticsService.trackProjectImport(projectType: projectType)
             await appState.projectManager.loadProjects()
             appState.activeTab = .app
             appState.activeAppSubTab = .overview

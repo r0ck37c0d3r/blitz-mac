@@ -350,9 +350,6 @@ struct DashboardView: View {
     // MARK: - Actions
 
     private func selectRow(_ row: DashboardAppRow) {
-        // Claim analytics event — one-shot per app key per device.
-        let claimKey = row.bundleId ?? row.id
-
         if let projectId = row.linkedProjectId {
             // Linked local project — open it as before.
             appState.activeTab = .app

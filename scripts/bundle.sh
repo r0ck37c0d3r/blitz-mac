@@ -148,8 +148,9 @@ ascd_version_ldflags() {
     printf '%s\n' "-X main.version=${upstream_version}+blitz-fork -X main.commit=${short_commit} -X main.date=${commit_date}"
 }
 
-# Prints the version a helper binary reports, with Blitz analytics and the
-# daemon's version override cleared so the check sends nothing.
+# Prints the version a helper binary reports. Clears the daemon's version
+# override, and BLITZ_AGENT_SESSION so the fork's leftover usage reporting
+# stays off even if the builder's shell sets its variables.
 ascd_reported_version() {
     env -u BLITZ_AGENT_SESSION -u ASC_HELPER_CLI_VERSION \
         "$1" __ascd_run_cli__ --version 2>/dev/null | head -1 || true
@@ -182,27 +183,6 @@ if [ -z "$SIGNING_IDENTITY" ]; then
     echo "WARNING: APPLE_SIGNING_IDENTITY not set, falling back to ad-hoc signing."
     echo "         TCC will require re-approval on every rebuild."
     SIGNING_IDENTITY="-"
-fi
-
-ANALYTICS_PLIST_KEYS=""
-if [ "$CONFIG" != "debug" ]; then
-    if [ -n "${BLITZ_ANALYTICS_ENDPOINT:-}" ] && [ -n "${BLITZ_ANALYTICS_TOKEN:-}" ]; then
-        ANALYTICS_ENDPOINT_ESCAPED="$(xml_escape "$BLITZ_ANALYTICS_ENDPOINT")"
-        ANALYTICS_TOKEN_ESCAPED="$(xml_escape "$BLITZ_ANALYTICS_TOKEN")"
-        echo "Embedding analytics config for this build."
-        ANALYTICS_PLIST_KEYS="
-    <key>BlitzAnalyticsEndpoint</key>
-    <string>$ANALYTICS_ENDPOINT_ESCAPED</string>
-    <key>BlitzAnalyticsToken</key>
-    <string>$ANALYTICS_TOKEN_ESCAPED</string>"
-    elif [ -n "${BLITZ_ANALYTICS_ENDPOINT:-}" ] || [ -n "${BLITZ_ANALYTICS_TOKEN:-}" ]; then
-        echo "WARNING: BLITZ_ANALYTICS_ENDPOINT and BLITZ_ANALYTICS_TOKEN must both be set."
-        echo "         Analytics config will not be embedded in this build."
-    else
-        echo "Analytics disabled for this build: no BLITZ_ANALYTICS_ENDPOINT / BLITZ_ANALYTICS_TOKEN provided."
-    fi
-else
-    echo "Analytics disabled for this build: debug builds do not embed analytics config."
 fi
 
 APP_WALL_PLIST_KEYS=""
@@ -378,7 +358,6 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" << PLIST
     <string>Blitz needs screen recording access to capture the iOS Simulator display.</string>
     <key>NSCameraUsageDescription</key>
     <string>Blitz needs camera access to capture physical iOS device screens via USB.</string>
-$ANALYTICS_PLIST_KEYS
 $APP_WALL_PLIST_KEYS
 </dict>
 </plist>
