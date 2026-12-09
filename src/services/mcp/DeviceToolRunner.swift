@@ -13,6 +13,8 @@ protocol DeviceToolBackend: Sendable {
     func pressKey(udid: String, keycode: Int) async throws
     /// Raw `idb ui describe-all` output.
     func describeAll(udid: String) async throws -> String
+    /// idb's JSON for the element at a point, the one a tap there reaches.
+    func describePoint(udid: String, x: Double, y: Double) async throws -> String
     func launchApp(udid: String, bundleId: String, relaunch: Bool) async throws -> String
     func terminateApp(udid: String, bundleId: String) async throws
     /// Raw `simctl listapps` output.
@@ -50,6 +52,10 @@ struct LiveDeviceToolBackend: DeviceToolBackend {
 
     func describeAll(udid: String) async throws -> String {
         try await interaction.execute(.describeAll, udid: udid) ?? ""
+    }
+
+    func describePoint(udid: String, x: Double, y: Double) async throws -> String {
+        try await interaction.describePoint(udid: udid, x: x, y: y)
     }
 
     func launchApp(udid: String, bundleId: String, relaunch: Bool) async throws -> String {
@@ -246,6 +252,9 @@ struct DeviceToolRunner: Sendable {
         case .offScreen(let count):
             throw DeviceStep.ParseError(message: "The element with \(what) is off screen (\(count) match(es), none visible); scroll it into view with device_swipe first. Nothing was tapped.")
         case .found(let element, let matchCount):
+            if let cover = await coveredElements(among: [element], udid: target.udid).first {
+                throw DeviceStep.ParseError(message: "The element with \(what) is under another element at its centre (\(AccessibilitySummary.line(for: cover.by))), so a tap would not reach it; scroll it clear with device_swipe first. Nothing was tapped.")
+            }
             let c = element.center
             var note = " on \(AccessibilitySummary.line(for: element))"
             if matchCount > 1 { note += " (first of \(matchCount) matches)" }
@@ -271,10 +280,56 @@ struct DeviceToolRunner: Sendable {
         }
     }
 
+    /// Most elements one describe call hit-tests; the rest are listed unchecked.
+    static let hitTestLimit = 80
+    static let hitTestConcurrency = 8
+
+    struct CoveredElement: Equatable {
+        let element: AccessibilityElement
+        let by: AccessibilityElement
+    }
+
+    /// The elements of `candidates` that something else covers at their centre.
+    /// The accessibility list also holds content scrolled under a header, a
+    /// toolbar or the status bar, with frames inside the screen; only a hit
+    /// test at the centre tells. A hit test that fails counts as not covered.
+    private func coveredElements(among candidates: [AccessibilityElement], udid: String) async -> [CoveredElement] {
+        let checked = Array(candidates.prefix(Self.hitTestLimit))
+        let backend = self.backend
+        var covered: [Int: AccessibilityElement] = [:]
+        var next = 0
+        await withTaskGroup(of: (Int, AccessibilityElement?).self) { group in
+            func add() {
+                guard next < checked.count else { return }
+                let index = next
+                let element = checked[index]
+                next += 1
+                group.addTask {
+                    let c = element.center
+                    guard let output = try? await backend.describePoint(udid: udid, x: Double(c.x), y: Double(c.y)),
+                          let hit = AccessibilitySummary.parseHit(output),
+                          AccessibilitySummary.isCovered(element, hit: hit.element, hitIsStatusBar: hit.isStatusBar) else {
+                        return (index, nil)
+                    }
+                    return (index, hit.element)
+                }
+            }
+            for _ in 0..<Self.hitTestConcurrency { add() }
+            for await (index, by) in group {
+                if let by { covered[index] = by }
+                add()
+            }
+        }
+        return covered.keys.sorted().map { CoveredElement(element: checked[$0], by: covered[$0]!) }
+    }
+
     private func describe(target: DeviceTarget, arguments: [String: Any]) async throws -> String {
         let elements = try AccessibilityElement.parseList(try await describeAll(udid: target.udid))
+        let screen = AccessibilitySummary.screenSize(of: elements, fallback: target.screenPoints)
+        let covered = await coveredElements(among: AccessibilitySummary.visibleElements(elements, screen: screen), udid: target.udid)
         return AccessibilitySummary.render(
             elements,
+            covered: covered.map(\.element),
             fallbackScreen: target.screenPoints,
             query: arguments["query"] as? String,
             interactiveOnly: arguments["interactiveOnly"] as? Bool ?? false

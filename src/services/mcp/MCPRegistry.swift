@@ -524,7 +524,7 @@ enum MCPRegistry {
         return [
             tool(
                 name: "device_describe_screen",
-                description: "List the elements on the simulator screen: type, label, value, accessibility identifier, centre point and frame, one line each. \(pointsNote) Call this before tapping and after each step that changes the screen. Off-screen elements and unlabeled containers are left out.",
+                description: "List the elements on the simulator screen: type, label, value, accessibility identifier, centre point and frame, one line each. \(pointsNote) Call this before tapping and after each step that changes the screen. Off-screen elements and unlabeled containers are left out; elements scrolled under a header, toolbar or the status bar are named in a note, not listed.",
                 properties: withUDID([
                     "query": ["type": "string", "description": "Only list elements whose label, value or identifier contains this text (case-insensitive)."],
                     "interactiveOnly": ["type": "boolean", "description": "Only list buttons, fields, switches, cells and other controls. Default false."],

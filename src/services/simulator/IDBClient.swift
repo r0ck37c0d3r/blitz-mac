@@ -160,6 +160,11 @@ actor IDBClient {
 
     // MARK: - Direct commands (less latency-sensitive)
 
+    /// The accessibility element at a point: what a tap there would reach.
+    func describePoint(udid: String, x: Double, y: Double) async throws -> String {
+        try await runDirect(["ui", "describe-point", "--json", "--udid", udid, Self.arg(x), Self.arg(y)])
+    }
+
     /// Describe the full UI hierarchy
     func describeAll(udid: String) async throws -> String {
         try await runDirect(["ui", "describe-all", "--json", "--udid", udid])

@@ -323,16 +323,51 @@ enum AccessibilitySummary {
         }
     }
 
+    /// The element idb reports at a point (`describe-point --json`: one object),
+    /// and whether it belongs to the status bar.
+    static func parseHit(_ output: String) -> (element: AccessibilityElement, isStatusBar: Bool)? {
+        guard let start = output.firstIndex(of: "{"),
+              let data = String(output[start...]).data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let element = AccessibilityElement(json: json) else { return nil }
+        let traits = json["traits"] as? [String] ?? []
+        return (element, traits.contains("StatusBarElement"))
+    }
+
+    /// Whether `hit`, the element at `element`'s centre, shows that `element`
+    /// is covered there (scrolled under a header, a toolbar, the status bar).
+    /// Not covered: the hit is the element itself; a part of a non-interactive
+    /// container (a toolbar's field); or a row that merges it (its frame holds
+    /// the element and its label includes the element's).
+    static func isCovered(_ element: AccessibilityElement, hit: AccessibilityElement, hitIsStatusBar: Bool) -> Bool {
+        func close(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) <= 1.5 && abs(a.minY - b.minY) <= 1.5 && abs(a.maxX - b.maxX) <= 1.5 && abs(a.maxY - b.maxY) <= 1.5
+        }
+        if hit.type == element.type, hit.label == element.label, close(hit.frame, element.frame) { return false }
+        if hitIsStatusBar { return true }
+        let slack: CGFloat = 1.5
+        if !element.isInteractive, element.frame.insetBy(dx: -slack, dy: -slack).contains(hit.frame) { return false }
+        if hit.frame.insetBy(dx: -slack, dy: -slack).contains(element.frame),
+           let label = element.label, hit.label?.localizedCaseInsensitiveContains(label) == true { return false }
+        return true
+    }
+
     static func render(
         _ elements: [AccessibilityElement],
+        covered: [AccessibilityElement] = [],
         fallbackScreen: CGSize? = nil,
         query: String? = nil,
         interactiveOnly: Bool = false
     ) -> String {
         let screen = screenSize(of: elements, fallback: fallbackScreen)
-        var shown = visibleElements(elements, screen: screen)
+        var shown = visibleElements(elements, screen: screen).filter { !covered.contains($0) }
         if interactiveOnly { shown = shown.filter(\.isInteractive) }
         var notes: [String] = []
+        if !covered.isEmpty {
+            let names = covered.prefix(8).map { "\($0.type) \"\(truncate($0.label ?? $0.identifier ?? "", limit: 30))\"" }
+            notes.append("Left out, \(covered.count) element(s) under a header, toolbar or the status bar (a tap would not reach them; scroll to bring them clear): "
+                + names.joined(separator: ", ") + (covered.count > 8 ? ", …" : "") + ".")
+        }
         if let query, !query.isEmpty {
             let hits = shown.filter { matches($0, query: query) }
             if hits.isEmpty {

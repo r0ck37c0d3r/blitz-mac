@@ -22,6 +22,11 @@ actor DeviceInteractionService {
         }
     }
 
+    /// The accessibility element at a point (idb `describe-point`).
+    func describePoint(udid: String, x: Double, y: Double) async throws -> String {
+        try await idb.describePoint(udid: udid, x: x, y: y)
+    }
+
     private func perform(_ action: DeviceAction, udid: String) async throws -> String? {
         switch action {
         case .tap(let x, let y, let duration):

@@ -11,6 +11,7 @@
 - Build uploads can run as long as App Store processing takes
 - No telemetry. App Wall is removed
 - Opening a project through an agent waits for its App Store Connect data, so the next tool call no longer reports a missing version or no rejection while the data loads
+- The screen description no longer lists elements scrolled under a header, toolbar or the status bar, and a tap by label on one is refused
 - When the selected simulator stops, device tools say so before they use another one
 - Device tools answer at once, with what to do next, when the simulator is shut down or the udid is unknown
 - New projects no longer let agents run curl without asking, and the shared agent folder no longer pre-approves python3

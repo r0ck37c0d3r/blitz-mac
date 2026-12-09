@@ -77,6 +77,15 @@ private actor FakeBackend: DeviceToolBackend {
         }
         return describeOutput
     }
+    /// Hit-test answers by "x,y" of the point asked; any other point fails, which counts as not covered.
+    var pointOutputs: [String: String] = [:]
+    func setPointOutput(x: Int, y: Int, _ json: String) { pointOutputs["\(x),\(y)"] = json }
+    func describePoint(udid: String, x: Double, y: Double) async throws -> String {
+        guard let output = pointOutputs["\(Int(x.rounded())),\(Int(y.rounded()))"] else {
+            throw ProcessRunner.ProcessError(command: "idb", exitCode: 1, stderr: "no element")
+        }
+        return output
+    }
     func launchApp(udid: String, bundleId: String, relaunch: Bool) async throws -> String {
         try record("launch \(bundleId) \(relaunch)")
         return "\(bundleId): 4242\n"
@@ -680,4 +689,59 @@ private let nothingToTerminate = ProcessRunner.ProcessError(
     #expect(SimulatorKeyForwarder.key(forCharacters: "\u{F700}") == nil)
     #expect(SimulatorKeyForwarder.key(forCharacters: "") == nil)
     #expect(SimulatorKeyForwarder.key(forCharacters: nil) == nil)
+}
+
+// MARK: - Elements covered at their centre
+
+private func element(_ type: String, _ label: String?, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> AccessibilityElement {
+    AccessibilityElement(type: type, label: label, value: nil, identifier: nil, frame: CGRect(x: x, y: y, width: w, height: h))
+}
+
+/// Frames as idb reported them for Settings scrolled on an iPhone 17e.
+@Test func hitTestTellsCoveredElementsFromVisibleOnes() {
+    let camera = element("Button", "Camera", 16, 108, 358, 52)
+    #expect(!AccessibilitySummary.isCovered(camera, hit: camera, hitIsStatusBar: false))
+
+    // Under the navigation header, under the status bar, under the bottom search bar.
+    let siri = element("Button", "Apple Intelligence & Siri", 16, 56, 358, 52)
+    #expect(AccessibilitySummary.isCovered(siri, hit: element("Heading", "Settings", 162, 59, 67, 21), hitIsStatusBar: false))
+    let action = element("Button", "Action Button", 16, 4, 358, 52)
+    #expect(AccessibilitySummary.isCovered(action, hit: element("GenericElement", "Cellular", 302, 19, 17, 11), hitIsStatusBar: true))
+    #expect(AccessibilitySummary.isCovered(action, hit: element("GenericElement", "Cellular", 302, 19, 17, 11), hitIsStatusBar: false))
+    let developer = element("Button", "Developer", 16, 803, 358, 52)
+    let searchField = element("TextField", nil, 33, 773, 324, 38)
+    #expect(AccessibilitySummary.isCovered(developer, hit: searchField, hitIsStatusBar: false))
+
+    // A container whose centre is one of its parts, and a text a row merges.
+    #expect(!AccessibilitySummary.isCovered(element("Group", "Toolbar", 0, 758, 390, 86), hit: searchField, hitIsStatusBar: false))
+    let row = element("Button", "Wi-Fi, Home", 16, 300, 358, 52)
+    #expect(!AccessibilitySummary.isCovered(element("StaticText", "Wi-Fi", 60, 316, 80, 20), hit: row, hitIsStatusBar: false))
+}
+
+@Test func parseHitReadsTheElementAndTheStatusBarTrait() {
+    let hit = AccessibilitySummary.parseHit(#"{"type":"GenericElement","AXLabel":"Cellular","frame":{"x":302,"y":19,"width":17,"height":11},"traits":["StatusBarElement"]}"#)
+    #expect(hit?.element.label == "Cellular")
+    #expect(hit?.isStatusBar == true)
+    #expect(AccessibilitySummary.parseHit("idb failed") == nil)
+}
+
+@Test func describeLeavesOutAnElementUnderAHeaderAndTapRefusesIt() async {
+    let backend = FakeBackend()
+    // At the centre of "Welcome" (120, 115) the simulator reports a header.
+    await backend.setPointOutput(x: 120, y: 115, #"{"type":"Heading","AXLabel":"Settings","frame":{"x":0,"y":90,"width":393,"height":50}}"#)
+    let runner = makeRunner(backend, GestureLog())
+
+    let described = await runner.run(tool: "device_describe_screen", arguments: [:], target: target)
+    let text = (described["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    #expect(text.contains("Left out, 1 element(s) under a header, toolbar or the status bar"))
+    #expect(text.contains("StaticText \"Welcome\""))
+    #expect(!text.contains("StaticText \"Welcome\" at"))
+    #expect(text.contains("TextField \"Email\""))
+
+    let tapped = await runner.run(tool: "device_tap", arguments: ["label": "Welcome"], target: target)
+    #expect(tapped["isError"] as? Bool == true)
+    let tapText = (tapped["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    #expect(tapText.contains("under another element at its centre"))
+    #expect(tapText.contains("Nothing was tapped"))
+    #expect(!(await backend.calls).contains { $0.hasPrefix("tap") })
 }
