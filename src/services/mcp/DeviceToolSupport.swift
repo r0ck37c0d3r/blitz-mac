@@ -366,7 +366,7 @@ enum AccessibilitySummary {
         var notes: [String] = []
         if !covered.isEmpty {
             let names = covered.prefix(8).map { "\($0.type) \"\(truncate($0.label ?? $0.identifier ?? "", limit: 30))\"" }
-            notes.append("Left out, \(covered.count) element(s) under a header, toolbar or the status bar (a tap would not reach them; scroll to bring them clear): "
+            notes.append("Left out, \(covered.count) element(s) under a header, toolbar or the status bar, or above a sheet (a tap would not reach them; scroll to bring them clear): "
                 + names.joined(separator: ", ") + (covered.count > 8 ? ", …" : "") + ".")
         }
         if let query, !query.isEmpty {

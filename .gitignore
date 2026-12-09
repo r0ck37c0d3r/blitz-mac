@@ -37,3 +37,6 @@ yarn-error.log
 *.pem
 *.p8
 .mcpregistry_*
+
+# Internal notes: progress, to-dos, backlog (see AGENTS.md)
+/internal/

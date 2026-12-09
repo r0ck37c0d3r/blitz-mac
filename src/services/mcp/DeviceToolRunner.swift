@@ -260,7 +260,12 @@ struct DeviceToolRunner: Sendable {
                 let cover = covered[0]
                 let all = candidates.count > 1 ? "Each of the \(candidates.count) on-screen elements" : "The element"
                 // A hit in the status bar returns whichever of its items is nearest, so naming it would mislead.
-                let under = cover.byStatusBar ? "under the status bar" : "under another element at its centre (\(AccessibilitySummary.line(for: cover.by)))"
+                let under: String
+                switch cover.by {
+                case .statusBar: under = "under the status bar"
+                case .nothing: under = "outside the part of the screen that takes taps (nothing answers at its centre)"
+                case .element(let by): under = "under another element at its centre (\(AccessibilitySummary.line(for: by)))"
+                }
                 throw DeviceStep.ParseError(message: "\(all) with \(what) is \(under), so a tap would not reach it; scroll it clear with device_swipe first. Nothing was tapped.")
             }
             let c = element.center
@@ -300,26 +305,46 @@ struct DeviceToolRunner: Sendable {
 
     struct CoveredElement: Equatable {
         let element: AccessibilityElement
-        let by: AccessibilityElement
-        var byStatusBar = false
+        let by: Cover
+    }
+
+    enum Cover: Equatable {
+        case element(AccessibilityElement)
+        case statusBar
+        /// idb found no accessibility element at the point: content above a
+        /// sheet's top edge, for example.
+        case nothing
+    }
+
+    /// idb's answer when no element is at a point. Other failures (a timeout,
+    /// a dead shell) say nothing about the element.
+    static func isNoElementAnswer(_ error: Error) -> Bool {
+        "\(error) \(error.localizedDescription)".contains("No accessibility element at")
     }
 
     /// The elements of `candidates` that something else covers at their centre.
     /// The accessibility list also holds content scrolled under a header, a
     /// toolbar or the status bar, with frames inside the screen; only a hit
-    /// test at the centre tells. A hit test that fails counts as not covered.
+    /// test at the centre tells. A hit test that fails counts as not covered,
+    /// except idb's "No accessibility element at" answer: nothing takes a tap there.
     private func coveredElements(among candidates: [AccessibilityElement], udid: String) async -> [CoveredElement] {
         let deadline = ContinuousClock.now + .seconds(Self.hitTestBudget)
         var covered: [CoveredElement] = []
         for element in candidates {
             if ContinuousClock.now >= deadline { break }
             let c = element.center
-            guard let output = try? await backend.describePoint(udid: udid, x: Double(c.x), y: Double(c.y)),
-                  let hit = AccessibilitySummary.parseHit(output),
+            let output: String
+            do {
+                output = try await backend.describePoint(udid: udid, x: Double(c.x), y: Double(c.y))
+            } catch {
+                if Self.isNoElementAnswer(error) { covered.append(CoveredElement(element: element, by: .nothing)) }
+                continue
+            }
+            guard let hit = AccessibilitySummary.parseHit(output),
                   AccessibilitySummary.isCovered(element, hit: hit.element, hitIsStatusBar: hit.isStatusBar) else {
                 continue
             }
-            covered.append(CoveredElement(element: element, by: hit.element, byStatusBar: hit.isStatusBar))
+            covered.append(CoveredElement(element: element, by: hit.isStatusBar ? .statusBar : .element(hit.element)))
         }
         return covered
     }

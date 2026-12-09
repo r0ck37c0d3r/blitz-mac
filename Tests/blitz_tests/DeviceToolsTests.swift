@@ -48,6 +48,8 @@ private actor FakeBackend: DeviceToolBackend {
 
     func setFailOn(_ name: String?) { failOn = name }
     func setDescribeOutput(_ json: String) { describeOutput = json }
+    private var emptyPoints = Set<String>()
+    func setEmptyPoint(_ key: String) { emptyPoints.insert(key) }
     func setDescribeFailures(_ count: Int, error: Error? = nil) {
         describeFailures = count
         if let error { describeError = error }
@@ -82,6 +84,9 @@ private actor FakeBackend: DeviceToolBackend {
     var pointOutputs: [String: String] = [:]
     func setPointOutput(x: Int, y: Int, _ json: String) { pointOutputs["\(x),\(y)"] = json }
     func describePoint(udid: String, x: Double, y: Double) async throws -> String {
+        if emptyPoints.contains("\(Int(x.rounded())),\(Int(y.rounded()))") {
+            throw IDBShellSession.Failure.commandFailed(command: "ui describe-point", message: "No accessibility element at (\(x), \(y)): the point may be off-screen or covered by a fullscreen dialog")
+        }
         guard let output = pointOutputs["\(Int(x.rounded())),\(Int(y.rounded()))"] else {
             throw ProcessRunner.ProcessError(command: "idb", exitCode: 1, stderr: "no element")
         }
@@ -809,4 +814,27 @@ private func element(_ type: String, _ label: String?, _ x: Double, _ y: Double,
     let named = AccessibilityElement(type: "Group", label: "Filters", value: nil, identifier: nil, frame: frame)
     let button = AccessibilityElement(type: "Button", label: nil, value: nil, identifier: nil, frame: CGRect(x: 10, y: 100, width: 44, height: 44))
     #expect(AccessibilitySummary.visibleElements([group, named, button], screen: screen) == [named, button])
+}
+
+@Test func anElementWithNothingAtItsCentreIsLeftOutAndNotTapped() async throws {
+    let backend = FakeBackend()
+    await backend.setDescribeOutput("""
+    [
+      {"type": "Application", "AXLabel": "Demo", "frame": {"x": 0, "y": 0, "width": 440, "height": 956}, "enabled": true},
+      {"type": "Heading", "AXLabel": "Gallery", "frame": {"x": 20, "y": 39, "width": 400, "height": 40}, "enabled": true},
+      {"type": "Button", "AXLabel": "Done", "frame": {"x": 350, "y": 86, "width": 66, "height": 36}, "enabled": true}
+    ]
+    """)
+    await backend.setEmptyPoint("220,59")
+    let runner = makeRunner(backend, GestureLog())
+
+    let described = await runner.run(tool: "device_describe_screen", arguments: [:], target: target)
+    let text = (described["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    #expect(text.contains("Left out, 1 element(s)") && text.contains("Heading \"Gallery\""))
+    #expect(!text.contains("Heading \"Gallery\" at"))
+    #expect(text.contains("Button \"Done\" at"), "a hit test that only fails still counts as not covered")
+
+    let tapped = await runner.run(tool: "device_tap", arguments: ["label": "Gallery"], target: target)
+    #expect(((tapped["content"] as? [[String: Any]])?.first?["text"] as? String ?? "").contains("Nothing was tapped"))
+    #expect(!(await backend.calls).contains { $0.hasPrefix("tap") })
 }
