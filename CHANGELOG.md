@@ -34,6 +34,12 @@
 - `device_type_text` types newlines, tabs and quotes correctly. Tapping by label no longer taps off screen. Closing an app that is not running no longer stops a batch of actions
 - `get_tab_state` loads a tab's data before it reports
 - On Xcode 27, which has no Simulator app, the live simulator view is not available; simulators and the agent device tools work
+- Quitting Blitz or switching devices shuts down only simulators Blitz booted; one you started keeps running
+- Failed agent tool calls are reported to the agent as errors. `project_open` with an unknown id and `get_tab_state` with an unknown tab or no open project now say so
+- `asc_fill_form` refuses a name, subtitle, keywords, promotional text, description or What's New over App Store Connect's length limit before anything is sent
+- Agents attach in-app purchases and subscriptions for review through the official App Store Connect API first; the Apple ID web session route is the fallback
+- `get_rejection_feedback` asks for the Apple ID session through `asc_web_auth` when it has none, instead of pointing to the Overview tab
+- `device_type_text` reminds agents that text goes to the focused field and to check the screen after typing
 
 ## 1.0.35
 - Blitz now detects all of your apps in App Store Connect and imports them into the dashboard, no more manual bundleID setup for existing projects. 

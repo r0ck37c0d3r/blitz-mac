@@ -28,6 +28,11 @@ extension MCPExecutor {
         guard let projectId = args["projectId"] as? String else {
             throw MCPServerService.MCPError.invalidToolArgs
         }
+        await appState.projectManager.loadProjects()
+        let known = await MainActor.run { appState.projectManager.projects.contains { $0.id == projectId } }
+        guard known else {
+            return Self.toolError("Error: unknown project id \(projectId). Call project_list for the ids of the projects in Blitz.")
+        }
         let storage = ProjectStorage()
         storage.updateLastOpened(projectId: projectId)
         await MainActor.run { appState.activeProjectId = projectId }
@@ -82,7 +87,7 @@ extension MCPExecutor {
         let setupStarted = await MainActor.run { appState.projectSetup.isSettingUp }
         if !setupStarted {
             guard let project = await MainActor.run(body: { appState.activeProject }) else {
-                return mcpText("Created project '\(name)' but could not start setup (project not found)")
+                return Self.toolError("Created project '\(name)' but could not start setup (project not found)")
             }
             await appState.projectSetup.setup(
                 projectId: project.id,
@@ -101,7 +106,7 @@ extension MCPExecutor {
 
         let errorMsg = await MainActor.run { appState.projectSetup.errorMessage }
         if let errorMsg {
-            return mcpText("Created project '\(name)' but setup failed: \(errorMsg)")
+            return Self.toolError("Created project '\(name)' but setup failed: \(errorMsg)")
         }
         return mcpText("Created project '\(name)' (type: \(typeStr), id: \(projectId)) — setup complete")
     }
@@ -164,21 +169,22 @@ extension MCPExecutor {
             throw MCPServerService.MCPError.invalidToolArgs
         }
         guard let udid = Self.normalizedSimulatorUDID(given) else {
-            return simulatorToolError("\(given) is not a simulator udid. Call simulator_list_devices for the list.")
+            return Self.toolError("\(given) is not a simulator udid. Call simulator_list_devices for the list.")
         }
 
         await appState.simulatorManager.loadSimulators()
         let known = await MainActor.run { appState.simulatorManager.simulators.first(where: { $0.udid == udid }) }
         guard let known else {
-            return simulatorToolError("No available simulator has udid \(udid). Call simulator_list_devices for the list.")
+            return Self.toolError("No available simulator has udid \(udid). Call simulator_list_devices for the list.")
         }
 
         // Booting does not depend on a simulator window app (Xcode 27 has none).
         if !known.isBooted {
             do {
-                try await SimulatorService().boot(udid: udid)
+                let didBoot = try await SimulatorService().boot(udid: udid)
+                await MainActor.run { appState.simulatorManager.recordBoot(udid: udid, didBoot: didBoot) }
             } catch {
-                return simulatorToolError("Could not boot \(known.name) (\(udid)): \(error.localizedDescription)")
+                return Self.toolError("Could not boot \(known.name) (\(udid)): \(error.localizedDescription)")
             }
         }
         await MainActor.run { appState.simulatorManager.bootedDeviceId = udid }
@@ -191,13 +197,9 @@ extension MCPExecutor {
         }
         guard stored.udid == udid, stored.booted else {
             let current = stored.udid.map { "\(stored.name ?? "unknown") (\($0))" } ?? "none"
-            return simulatorToolError("\(known.name) (\(udid)) did not finish booting, so it is not selected. Selected simulator: \(current).")
+            return Self.toolError("\(known.name) (\(udid)) did not finish booting, so it is not selected. Selected simulator: \(current).")
         }
         return mcpText("Selected simulator: \(stored.name ?? known.name) (\(udid)), booted.")
-    }
-
-    private func simulatorToolError(_ text: String) -> [String: Any] {
-        ["content": [["type": "text", "text": text]], "isError": true]
     }
 
     // MARK: - Settings Tools

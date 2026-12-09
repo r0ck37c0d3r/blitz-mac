@@ -68,6 +68,15 @@ actor MCPExecutor {
     func execute(name: String, arguments: [String: Any]) async throws -> [String: Any] {
         let category = MCPRegistry.category(for: name)
 
+        // Over-long fields are refused before navigation, approval and
+        // pendingFormValues, so nothing of them reaches the form or Apple.
+        if name == "asc_fill_form", let rawTab = arguments["tab"] as? String,
+           let lengthError = Self.fieldLengthError(
+               tab: rawTab, fields: parseFieldMap(arguments["fields"], applyAliases: true)
+           ) {
+            return Self.toolError(lengthError)
+        }
+
         // Pre-navigate for ASC form tools so the user sees the target tab before approving.
         var previousNavigation: NavigationState?
         if name == "asc_fill_form" || name == "asc_create_version" || name == "asc_open_submit_preview"
@@ -105,7 +114,7 @@ actor MCPExecutor {
             }
         }
 
-        return try await executeTool(name: name, arguments: arguments)
+        return Self.flaggingErrorText(try await executeTool(name: name, arguments: arguments))
     }
 
     /// Navigate to the appropriate tab before approval, and set pending form values.
@@ -358,6 +367,29 @@ actor MCPExecutor {
 
     func mcpText(_ text: String) -> [String: Any] {
         ["content": [["type": "text", "text": text]]]
+    }
+
+    /// A tool result the client reads as a failure (`isError: true`).
+    static func toolError(_ text: String) -> [String: Any] {
+        ["content": [["type": "text", "text": text]], "isError": true]
+    }
+
+    /// Tools report many failures as `mcpText("Error: ...")`. This marks a
+    /// result whose first content is text starting with "Error:" or "Error "
+    /// (e.g. "Error creating IAP: ...") as `isError: true`, so agents do not
+    /// read it as success. Results that already set `isError` are kept.
+    static func flaggingErrorText(_ result: [String: Any]) -> [String: Any] {
+        guard result["isError"] == nil,
+              let content = result["content"] as? [[String: Any]],
+              let first = content.first,
+              first["type"] as? String == "text",
+              let text = first["text"] as? String,
+              text.hasPrefix("Error:") || text.hasPrefix("Error ") else {
+            return result
+        }
+        var flagged = result
+        flagged["isError"] = true
+        return flagged
     }
 
     func mcpJSON(_ value: Any) -> [String: Any] {

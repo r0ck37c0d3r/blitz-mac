@@ -143,9 +143,19 @@ private func supportsIPad(_ content: String, bundleId: String? = "com.example.ap
     #expect(!ASCManager.iPadScreenshotsRequired(projectSupportsIPad: nil, hasIPadScreenshotSets: false))
 }
 
-@Test func unattachedPurchasesHintPointsToConsentAndNamesNoEndpoint() {
+@Test func unattachedPurchasesHintPrefersOfficialCLIThenConsentedSkill() {
     let hint = ASCManager.unattachedPurchasesHint(count: 2, names: "Pro Monthly, Pro Yearly")
+    #expect(hint.contains("asc review items add"))
+    #expect(hint.contains("inAppPurchaseVersions"))
+    #expect(hint.contains("subscriptionVersions"))
+    #expect(hint.contains("subscriptionGroupVersions"))
     #expect(hint.contains("asc-iap-attach"))
+    // The official CLI route comes before the web-session skill and the web page.
+    let cli = hint.range(of: "asc review items add")!.lowerBound
+    let skill = hint.range(of: "asc-iap-attach")!.lowerBound
+    let web = hint.range(of: "version page in App Store Connect")!.lowerBound
+    #expect(cli < skill && skill < web)
+    #expect(hint.contains("If they decline, do not work around it."))
     #expect(hint.contains("asc_web_auth"))
     #expect(hint.contains("Apple ID web session features"))
     #expect(hint.contains("Pro Monthly, Pro Yearly"))

@@ -378,7 +378,8 @@ extension ASCManager {
     private func loadData(for tab: AppTab, service: AppStoreConnectService) async throws {
         guard let appId = app?.id else {
             if let appLookupError { throw appLookupError }
-            throw ASCError.notFound("App - check your bundle ID in project settings")
+            // Reads "App with this project's bundle ID (set in project settings) not found".
+            throw ASCError.notFound("App with this project's bundle ID (set in project settings)")
         }
 
         switch tab {

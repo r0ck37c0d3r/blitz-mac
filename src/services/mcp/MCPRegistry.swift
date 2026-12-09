@@ -545,7 +545,7 @@ enum MCPRegistry {
             ),
             tool(
                 name: "device_type_text",
-                description: "Type text into the focused field on the simulator. Tap the field first. Supports printable ASCII characters; a newline presses return and a tab presses tab. Typing takes about 0.1 s per character, so one call takes at most \(DeviceToolRunner.maxTypedCharacters) characters.",
+                description: "Type text into the focused field on the simulator. \(DeviceToolRunner.typingFocusNote) Supports printable ASCII characters; a newline presses return and a tab presses tab. Typing takes about 0.1 s per character, so one call takes at most \(DeviceToolRunner.maxTypedCharacters) characters.",
                 properties: withUDID(deviceActionProperties("type_text")),
                 required: ["text"]
             ),

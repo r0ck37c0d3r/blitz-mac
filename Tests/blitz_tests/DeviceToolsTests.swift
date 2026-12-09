@@ -453,6 +453,7 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
 
     let atLimit = await runner.run(tool: "device_type_text", arguments: ["text": String(repeating: "a", count: DeviceToolRunner.maxTypedCharacters)], target: target)
     #expect(!isError(atLimit))
+    #expect(text(of: atLimit).contains(DeviceToolRunner.typingFocusNote))
     #expect(DeviceToolRunner.maxTypedCharacters == 600)
 }
 

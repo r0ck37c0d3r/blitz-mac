@@ -76,17 +76,19 @@ struct DeviceSelectorView: View {
         // 1. Stop the current stream
         await appState.simulatorStream.stopStreaming()
 
-        // 2. Shutdown the old simulator
-        if let oldId {
+        // 2. Shut down the old simulator, only when Blitz booted it
+        if let oldId, manager.bootLedger.didBoot(oldId) {
             let service = SimulatorService()
             try? await service.shutdown(udid: oldId)
+            manager.recordShutdown(udid: oldId)
         }
 
         // 3. Boot the new simulator in background
         if !sim.isBooted {
             let service = SimulatorService()
             do {
-                try await service.bootInBackground(udid: sim.udid)
+                let didBoot = try await service.bootInBackground(udid: sim.udid)
+                manager.recordBoot(udid: sim.udid, didBoot: didBoot)
             } catch {
                 print("Failed to boot simulator: \(error)")
                 return

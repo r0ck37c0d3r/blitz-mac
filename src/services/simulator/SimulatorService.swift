@@ -21,21 +21,27 @@ actor SimulatorService {
 
     /// Boot a simulator and wait until simctl reports it booted, then show its
     /// window in the Simulator app when this Xcode has one. Opening the window
-    /// is best effort: booting never depends on it.
-    func boot(udid: String) async throws {
-        try await bootAndWait(udid: udid)
+    /// is best effort: booting never depends on it. Returns false when the
+    /// device was already booted (simctl refused with "current state: Booted"),
+    /// so the caller knows Blitz did not boot it.
+    @discardableResult
+    func boot(udid: String) async throws -> Bool {
+        let didBoot = try await bootAndWait(udid: udid)
         // Open the Simulator app AFTER boot so it shows the correct device window
         // (opening before boot makes it boot its last-used device).
         await openSimulatorApp()
+        return didBoot
     }
 
     /// Same as `boot`; the Simulator app is opened in the background either way.
-    func bootInBackground(udid: String) async throws {
+    @discardableResult
+    func bootInBackground(udid: String) async throws -> Bool {
         try await boot(udid: udid)
     }
 
-    private func bootAndWait(udid: String) async throws {
+    private func bootAndWait(udid: String) async throws -> Bool {
         logger.info("Booting simulator \(udid)...")
+        var didBoot = true
         do {
             try await simctl.boot(udid: udid)
         } catch {
@@ -43,6 +49,7 @@ actor SimulatorService {
             if let processError = error as? ProcessRunner.ProcessError,
                processError.stderr.contains("current state: Booted") {
                 logger.info("Simulator already booted")
+                didBoot = false
             } else {
                 throw error
             }
@@ -52,10 +59,11 @@ actor SimulatorService {
             let devices = try await simctl.listDevices()
             if let device = devices.first(where: { $0.udid == udid }), device.isBooted {
                 logger.info("Simulator booted after \(i)s")
-                return
+                return didBoot
             }
             try await Task.sleep(for: .seconds(1))
         }
+        return didBoot
     }
 
     /// Shutdown a simulator

@@ -34,6 +34,30 @@ extension MCPExecutor {
         "settings.bundleId": ["bundleId"],
     ]
 
+    /// App Store Connect's length limits for app information fields
+    /// (`title` is an alias of `name`). Values over them are refused by Apple
+    /// (HTTP 409), so `asc_fill_form` rejects them before anything is sent.
+    static let appInformationFieldLengthLimits: [String: Int] = [
+        "name": 30, "title": 30, "subtitle": 30, "keywords": 100,
+        "promotionalText": 170, "description": 4000, "whatsNew": 4000,
+    ]
+
+    /// The error text for `asc_fill_form` fields over their length limit, nil
+    /// when all fit. Counts Swift `Character`s (grapheme clusters, what a
+    /// person sees as one character), which is how the limits read in App
+    /// Store Connect.
+    static func fieldLengthError(tab rawTab: String, fields: [String: String]) -> String? {
+        guard MCPAppInformationCompatibility.canonicalTabName(rawTab) == MCPAppInformationCompatibility.canonicalTab else {
+            return nil
+        }
+        let violations = fields.compactMap { field, value -> String? in
+            guard let limit = appInformationFieldLengthLimits[field], value.count > limit else { return nil }
+            return "\(field) is \(value.count) characters, the limit is \(limit)"
+        }.sorted()
+        guard !violations.isEmpty else { return nil }
+        return "Error: \(violations.joined(separator: "; ")). Nothing was sent; shorten and call asc_fill_form again."
+    }
+
     static let fieldAliases: [String: String] = [
         "firstName": "contactFirstName",
         "lastName": "contactLastName",
@@ -353,6 +377,10 @@ extension MCPExecutor {
         let fieldMap = parseFieldMap(args["fields"], applyAliases: true)
         guard !fieldMap.isEmpty else {
             throw MCPServerService.MCPError.invalidToolArgs
+        }
+
+        if let lengthError = Self.fieldLengthError(tab: rawTab, fields: fieldMap) {
+            return Self.toolError(lengthError)
         }
 
         var resolvedAppInformationLocale: String?
@@ -1456,6 +1484,18 @@ extension MCPExecutor {
         return await MainActor.run { appState.ascManager.writeError }
     }
 
+    /// `get_rejection_feedback` with nothing cached. App Review messages are
+    /// read with the Apple ID web session, so without it (off or not signed
+    /// in) the agent is sent to `asc_web_auth`; with it, to the overview, whose load fetches it.
+    static func noRejectionFeedbackMessage(version: String, webSessionAllowed: Bool, signedIn: Bool) -> String {
+        guard webSessionAllowed, signedIn else {
+            return "No rejection feedback cached for version \(version). Reading App Review messages needs the Apple ID web session: "
+                + "call asc_web_auth, which asks the user, then call get_rejection_feedback again. If they decline, tell them and stop."
+        }
+        return "No rejection feedback is stored for version \(version). Blitz reads it when the app overview loads: "
+            + "open the overview (get_tab_state tab=overview) and call get_rejection_feedback again. If it is still empty, App Review sent none."
+    }
+
     func executeGetRejectionFeedback(_ args: [String: Any]) async throws -> [String: Any] {
         let raw = await MainActor.run { () -> [String: Any] in
             let asc = appState.ascManager
@@ -1507,7 +1547,11 @@ extension MCPExecutor {
             }
 
             return [
-                "error": "No rejection feedback cached for version \(version). The user needs to sign in with their Apple ID in the ASC Overview tab to fetch feedback.",
+                "error": Self.noRejectionFeedbackMessage(
+                    version: version,
+                    webSessionAllowed: AppleWebSessionConsent.shared.isAllowed,
+                    signedIn: asc.appleWebSessionStatus["signedIn"] as? Bool ?? false
+                ),
                 "appId": appId,
                 "version": version
             ]

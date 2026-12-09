@@ -197,8 +197,12 @@ extension ASCManager {
 
     nonisolated static func unattachedPurchasesHint(count: Int, names: String) -> String {
         "\(count) item(s) in Ready to Submit state (\(names)) are not attached to this version; they must be attached before submission. "
-            + "Attach them with the asc-iap-attach skill. That skill needs Apple ID web session features, which the user turns on in Blitz: "
+            + "Attach them through the official API first: `asc review items add --submission <SUBMISSION_ID> "
+            + "--item-type inAppPurchaseVersions|subscriptionVersions|subscriptionGroupVersions --item-id <VERSION_ID>` "
+            + "(find or create the submission with `asc review submissions-list` / `asc review submissions-create`). "
+            + "If Apple refuses that route (for example a first purchase that must go in with an app version), use the asc-iap-attach skill. "
+            + "That skill needs Apple ID web session features, which the user turns on in Blitz: "
             + "call asc_web_auth, which asks the user. If they decline, do not work around it. "
-            + "The alternative is attaching them on the version page in App Store Connect."
+            + "The last resort is attaching them on the version page in App Store Connect."
     }
 }

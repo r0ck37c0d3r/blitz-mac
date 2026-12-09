@@ -109,7 +109,9 @@ actor MCPServerService {
             do {
                 result = try await toolExecutor.execute(name: toolName, arguments: toolArgs)
             } catch {
-                return errorResponse(id: id, code: -32603, message: error.localizedDescription)
+                // A failed tool call is a tool result with isError, which agents
+                // read as a failure, not a JSON-RPC error.
+                result = MCPExecutor.toolError("Error: \(error.localizedDescription)")
             }
 
         default:

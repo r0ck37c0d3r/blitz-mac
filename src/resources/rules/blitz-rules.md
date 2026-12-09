@@ -72,6 +72,7 @@ Some tasks use the user's Apple ID web session against Apple's internal App Stor
 - These are available only when the user has turned on Apple ID web session features in Blitz. `app_get_state` reports it in `appleWebSession` (`allowed`, `signedIn`).
 - To get a session, call `asc_web_auth`. If the features are off, it shows the user the choice; with a session already stored it returns at once. After a 401, call it with `forceLogin: true`.
 - If the features are off or the user declines (`declined: true`), tell the user and stop. Never work around it: no other cookies, no browser automation, no other route to these endpoints.
+- In-app purchases and subscriptions that must go in with a version: first try the official API, `asc review items add --submission <id> --item-type inAppPurchaseVersions|subscriptionVersions|subscriptionGroupVersions --item-id <version id>`. Only when Apple refuses it (for example a first purchase that must be submitted with a version) use `asc-iap-attach`; otherwise the version page in App Store Connect.
 
 ## Testing workflow
 

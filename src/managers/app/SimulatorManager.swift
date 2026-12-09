@@ -8,6 +8,19 @@ final class SimulatorManager {
     var isStreaming = false
     var isBooting = false
     var bootingDeviceName: String?
+    /// Simulators Blitz booted in this run (see `SimulatorBootLedger`).
+    private(set) var bootLedger = SimulatorBootLedger()
+
+    /// Records the result of a `SimulatorService.boot` call made by Blitz:
+    /// `didBoot` is false when the device was already booted.
+    func recordBoot(udid: String, didBoot: Bool) {
+        bootLedger.recordBoot(udid: udid, didBoot: didBoot)
+    }
+
+    /// Records that Blitz shut a simulator down.
+    func recordShutdown(udid: String) {
+        bootLedger.recordShutdown(udid: udid)
+    }
 
     func loadSimulators() async {
         let client = SimctlClient()
@@ -66,7 +79,8 @@ final class SimulatorManager {
 
         let service = SimulatorService()
         do {
-            try await service.boot(udid: target.udid)
+            let didBoot = try await service.boot(udid: target.udid)
+            recordBoot(udid: target.udid, didBoot: didBoot)
             bootedDeviceId = target.udid
             await loadSimulators()
         } catch {
@@ -74,13 +88,42 @@ final class SimulatorManager {
         }
     }
 
-    /// Shutdown the booted simulator. Called on app quit.
-    func shutdownBooted() {
-        guard let udid = bootedDeviceId else { return }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-        process.arguments = ["simctl", "shutdown", udid]
-        try? process.run()
-        process.waitUntilExit()
+    /// Starts `simctl shutdown` for each simulator Blitz booted in this run
+    /// and does not wait for it, so quitting is not held up. Called on app quit.
+    func shutdownBlitzBootedSimulators() {
+        for udid in bootLedger.udidsToShutDownAtQuit(simulators: simulators) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = ["simctl", "shutdown", udid]
+            try? process.run()
+        }
+    }
+}
+
+/// The simulators Blitz booted during this run that were not already booted
+/// when it asked. Only these are shut down when Blitz quits or switches away
+/// from them; a simulator the user (or another tool) booted is left running.
+struct SimulatorBootLedger: Equatable {
+    private(set) var bootedByBlitz: Set<String> = []
+
+    mutating func recordBoot(udid: String, didBoot: Bool) {
+        if didBoot { bootedByBlitz.insert(udid) }
+    }
+
+    mutating func recordShutdown(udid: String) {
+        bootedByBlitz.remove(udid)
+    }
+
+    func didBoot(_ udid: String) -> Bool {
+        bootedByBlitz.contains(udid)
+    }
+
+    /// The devices to shut down at quit: those Blitz booted, minus any the last
+    /// device list shows as no longer booted. Sorted for a stable order.
+    func udidsToShutDownAtQuit(simulators: [SimulatorInfo]) -> [String] {
+        bootedByBlitz.filter { udid in
+            guard let known = simulators.first(where: { $0.udid == udid }) else { return true }
+            return known.isBooted
+        }.sorted()
     }
 }

@@ -1,6 +1,6 @@
 ---
 name: asc-iap-attach
-description: Attach in-app purchases and subscriptions to an app version for App Store review. Use when the user has IAPs or subscriptions in "Ready to Submit" state that need to be included with a first-time version submission. Works for both first-time and subsequent submissions.
+description: Attach in-app purchases and subscriptions to an app version for App Store review through the Apple ID web session. Fallback for when the official route (`asc review items add`) is refused, for example a first purchase that must be submitted with a version. Use when the user has IAPs or subscriptions in "Ready to Submit" state that need to be included with a version submission.
 ---
 
 # asc iap attach
@@ -8,6 +8,19 @@ description: Attach in-app purchases and subscriptions to an app version for App
 **Apple ID web session required.** This skill uses the user's Apple ID web session with Apple's internal App Store Connect endpoints, which are not part of the official API. It runs only when the user has turned on Apple ID web session features in Blitz: call the `asc_web_auth` MCP tool, which asks the user if needed. If it returns `success: false` with `declined: true`, tell the user and stop; never work around it.
 
 Use this skill to attach in-app purchases and/or subscriptions to an app version for App Store review. This is the equivalent of checking the boxes in the "Add In-App Purchases or Subscriptions" modal on the version page in App Store Connect.
+
+## Try the official API first
+
+The pinned `asc` CLI adds version-scoped purchases to a review submission through the official API, with no web session:
+
+```bash
+asc review submissions-list --app "APP_ID"            # or: asc review submissions-create --app "APP_ID" --platform IOS
+asc review items add --submission "SUBMISSION_ID" --item-type inAppPurchaseVersions --item-id "IAP_VERSION_ID"
+asc review items add --submission "SUBMISSION_ID" --item-type subscriptionVersions --item-id "SUBSCRIPTION_VERSION_ID"
+asc review items add --submission "SUBMISSION_ID" --item-type subscriptionGroupVersions --item-id "GROUP_VERSION_ID"
+```
+
+Use this skill only when Apple refuses that route (for example `FIRST_SUBSCRIPTION_MUST_BE_SUBMITTED_ON_VERSION` for a first purchase). If the user declines the web session, the remaining route is the version page in App Store Connect.
 
 ## When to use
 
@@ -18,7 +31,7 @@ Use this skill to attach in-app purchases and/or subscriptions to an app version
 
 ## Background
 
-Apple's official App Store Connect API (`POST /v1/subscriptionSubmissions`, `POST /v1/inAppPurchaseSubmissions`) returns `FIRST_SUBSCRIPTION_MUST_BE_SUBMITTED_ON_VERSION` for first-time IAP/subscription submissions. The `reviewSubmissionItems` API also does not support `subscription` or `inAppPurchase` relationship types.
+Apple's official App Store Connect API (`POST /v1/subscriptionSubmissions`, `POST /v1/inAppPurchaseSubmissions`) returns `FIRST_SUBSCRIPTION_MUST_BE_SUBMITTED_ON_VERSION` for first-time IAP/subscription submissions. Version-scoped review submission items (`asc review items add`, above) are the official route; try them first, since Apple may still refuse a first submission that way.
 
 This skill uses Apple's internal iris API (`/iris/v1/subscriptionSubmissions`) via cached web session cookies, which supports the `submitWithNextAppStoreVersion` attribute that the public API lacks. This is the same mechanism the ASC web UI uses when you check the checkbox in the modal.
 

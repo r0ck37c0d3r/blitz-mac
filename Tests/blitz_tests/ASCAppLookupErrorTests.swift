@@ -84,7 +84,7 @@ private let serverError = LookupStubTransport.Reply.response(500, headers: ["Ret
     #expect(manager.credentialsError != nil)
 
     await manager.fetchTabData(.app)
-    #expect(manager.tabError[.app]?.contains("check your bundle ID") == true)
+    #expect(manager.tabError[.app]?.contains("bundle ID (set in project settings) not found") == true)
 }
 
 @MainActor

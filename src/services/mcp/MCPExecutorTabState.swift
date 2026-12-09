@@ -233,19 +233,38 @@ extension MCPExecutor {
         return payload
     }
 
+    static let noProjectOpenMessage = "No project is open in Blitz. Open one with project_open."
+
+    /// The names `get_tab_state` accepts: every tab `nav_list_tabs` lists
+    /// (`AppTab`) plus the overview aliases.
+    static let tabStateNames: [String] = AppTab.allCases.map(\.rawValue) + ["ascOverview", "overview"]
+
+    /// The tab a `get_tab_state` name refers to, nil for an unknown name.
+    static func resolveTabStateTab(_ name: String) -> AppTab? {
+        if name == "ascOverview" || name == "overview" { return .app }
+        return MCPAppInformationCompatibility.resolveAppTab(name)
+    }
+
     func executeGetTabState(_ args: [String: Any]) async throws -> [String: Any] {
-        let tabStr = args["tab"] as? String
         let tab: AppTab
-        if let tabStr {
-            if tabStr == "ascOverview" || tabStr == "overview" {
-                tab = .app
-            } else if let parsed = MCPAppInformationCompatibility.resolveAppTab(tabStr) {
-                tab = parsed
-            } else {
-                tab = await MainActor.run { appState.activeTab }
+        if let tabStr = args["tab"] as? String {
+            guard let parsed = Self.resolveTabStateTab(tabStr) else {
+                return Self.toolError(
+                    "Error: unknown tab '\(tabStr)'. Valid tabs: \(Self.tabStateNames.joined(separator: ", "))."
+                )
             }
+            tab = parsed
         } else {
             tab = await MainActor.run { appState.activeTab }
+        }
+
+        // App Store Connect data belongs to a project's app: without an open
+        // project there is nothing to load.
+        if tab.isASCTab || tab == .app {
+            let hasProject = await MainActor.run { appState.activeProject != nil }
+            if !hasProject {
+                return Self.toolError(Self.noProjectOpenMessage)
+            }
         }
 
         // App Store Connect tabs show cached data, which is empty until the tab

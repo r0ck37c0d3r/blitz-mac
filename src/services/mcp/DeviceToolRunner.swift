@@ -112,6 +112,9 @@ struct DeviceToolRunner: Sendable {
         "device_launch_app": "launch_app", "device_terminate_app": "terminate_app",
     ]
 
+    /// idb cannot tell whether a field has focus; text typed without one is lost.
+    static let typingFocusNote = "Typing goes to the focused field: after tapping a field, wait until the keyboard is up (about 1.5 s, a wait action in device_run_actions) and verify with device_describe_screen (or describeAfter in device_run_actions)."
+
     /// Longest text one `device_type_text` call types (idb takes about 0.1 s per character).
     static let maxTypedCharacters = Int(DeviceBatchLimits.maxExpectedSeconds / IDBTextInput.secondsPerCharacter)
 
@@ -153,7 +156,11 @@ struct DeviceToolRunner: Sendable {
                 guard step.expectedSeconds <= DeviceBatchLimits.maxExpectedSeconds else {
                     return error("The \(step.name) action takes about \(Int(step.expectedSeconds)) s; the limit is \(Int(DeviceBatchLimits.maxExpectedSeconds)) s per call. Type at most \(Self.maxTypedCharacters) characters per call. Nothing was typed.")
                 }
-                return text(try await perform(step, target: target))
+                let done = try await perform(step, target: target)
+                if case .typeText = step {
+                    return text(done + ". " + Self.typingFocusNote)
+                }
+                return text(done)
             }
         } catch {
             return self.error(error.localizedDescription)

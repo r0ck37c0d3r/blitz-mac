@@ -38,13 +38,9 @@ final class BlitzAppDelegate: NSObject, NSApplicationDelegate {
         // Don't block termination with synchronous simctl shutdown —
         // this prevents macOS TCC "Quit & Reopen" from relaunching the app.
         // Fire-and-forget: let simctl handle cleanup in the background.
-        if let udid = appState?.simulatorManager.bootedDeviceId {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-            process.arguments = ["simctl", "shutdown", udid]
-            try? process.run()
-            // Do NOT call waitUntilExit() — let the app terminate immediately
-        }
+        // Only simulators Blitz booted in this run are shut down; one the user
+        // booted keeps running.
+        appState?.simulatorManager.shutdownBlitzBootedSimulators()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
