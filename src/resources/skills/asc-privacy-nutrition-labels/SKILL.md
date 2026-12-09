@@ -249,7 +249,7 @@ asc web privacy pull --app "APP_ID" --pretty
 
 If `asc web privacy` commands fail with 401 or session errors, call the `asc_web_auth` MCP tool with `forceLogin: true` to sign in again in Blitz, then retry. If it returns `declined: true`, tell the user and stop.
 
-`asc web` keeps its own login, which Blitz does not control. If `asc_web_auth` succeeded and `asc web` still reports no session, the user can sign the CLI in themselves in their terminal:
+`asc web` runs only while Apple ID web session features are on in Blitz; when they are off, the command stops with a message that says so, and `asc_web_auth` asks the user. `asc web` keeps its own login. If `asc_web_auth` succeeded and `asc web` still reports no session, the user can sign the CLI in themselves in their terminal:
 ```
 asc web auth login --apple-id "EMAIL"
 ```

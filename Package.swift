@@ -37,7 +37,6 @@ let package = Package(
                 .linkedFramework("Metal"),
                 .linkedFramework("MetalKit"),
                 .linkedFramework("CoreMedia"),
-                .linkedFramework("CoreMediaIO"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("WebKit"),

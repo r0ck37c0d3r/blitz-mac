@@ -154,21 +154,6 @@ chmod 755 "$SETUP_DST/setup.sh"
 chmod 644 "$SETUP_DST/fb-idb-requirements.txt"
 echo "Embedded the setup script in .app bundle"
 
-# Compatibility shim. The install.sh inside an installed app is what updates it,
-# and the install.sh of fork releases made before the setup script moved (built
-# from 1bfde2e up to the first release with Contents/Resources/setup) runs the
-# NEW app's Contents/Resources/pkg-scripts/postinstall --no-launch. Drop this
-# once no such release is in use; if none was ever published, it can go now.
-LEGACY_DST="$BUNDLE_DIR/Contents/Resources/pkg-scripts"
-rm -rf "${LEGACY_DST:?}"
-mkdir -p "$LEGACY_DST"
-cat > "$LEGACY_DST/postinstall" <<'SHIM'
-#!/bin/bash
-# Runs ../setup/setup.sh for the install.sh of older Blitz releases (see scripts/bundle.sh).
-exec /bin/bash "$(cd "$(dirname "$0")/../setup" && pwd -P)/setup.sh" "$@"
-SHIM
-chmod 755 "$LEGACY_DST/postinstall"
-
 # Ship the license texts (Blitz's Apache-2.0 LICENSE and NOTICE)
 for license_file in "${LICENSE_FILES[@]}"; do
     cp "$ROOT_DIR/$license_file" "$BUNDLE_DIR/Contents/Resources/$license_file"

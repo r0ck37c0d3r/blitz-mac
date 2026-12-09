@@ -549,21 +549,15 @@ EOF
 
     # ---------------------------------------------------------- setup
     local setup_ok=1
-    # Releases made before the setup script moved (installed with --version) have
-    # it at Contents/Resources/pkg-scripts/postinstall, which needs --no-launch
-    # so that it does not quit Blitz and open /Applications/Blitz.app.
-    local setup_rel="Contents/Resources/setup/setup.sh" setup_args=""
-    if [ ! -f "$dest/$setup_rel" ]; then
-        setup_rel="Contents/Resources/pkg-scripts/postinstall"; setup_args="--no-launch"
-    fi
+    local setup_rel="Contents/Resources/setup/setup.sh"
     local setup="${BLITZ_SETUP_SCRIPT:-$dest/$setup_rel}"
-    local setup_cmd="bash \"$dest/$setup_rel\"${setup_args:+ $setup_args}"
+    local setup_cmd="bash \"$dest/$setup_rel\""
     if [ "$opt_skip_setup" = 1 ]; then
         setup_ok=2
     else
         step "Setting up simulator tools in $BLITZ_DATA (Python + fb-idb, idb companion)"
         info "This downloads about 60 MB the first time and can take a few minutes."
-        if ! bash "$setup" $setup_args < /dev/null; then
+        if ! bash "$setup" < /dev/null; then
             setup_ok=0
         fi
     fi

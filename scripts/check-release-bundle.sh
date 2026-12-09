@@ -23,13 +23,10 @@ if [ -n "$WANT_VERSION" ] && [ "$VERSION" != "$WANT_VERSION" ]; then
     fail "bundle version is $VERSION, want $WANT_VERSION"
 fi
 
-# pkg-scripts/postinstall is the shim older releases' install.sh runs (see bundle.sh).
 for exe in Contents/MacOS/Blitz Contents/Helpers/blitz-macos-mcp Contents/Resources/setup/setup.sh \
-    Contents/Resources/pkg-scripts/postinstall Contents/Resources/install.sh; do
+    Contents/Resources/install.sh; do
     [ -x "$APP/$exe" ] || fail "$exe missing or not executable"
 done
-grep -q 'setup/setup.sh' "$APP/Contents/Resources/pkg-scripts/postinstall" \
-    || fail "Contents/Resources/pkg-scripts/postinstall does not run setup/setup.sh"
 REQUIREMENTS="Contents/Resources/setup/fb-idb-requirements.txt"
 grep -q -- '--hash=sha256:' "$APP/$REQUIREMENTS" 2>/dev/null || fail "$REQUIREMENTS missing or without hashes"
 for exe in Contents/MacOS/Blitz Contents/Helpers/blitz-macos-mcp; do

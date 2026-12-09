@@ -1,7 +1,7 @@
 import Foundation
 import ScreenCaptureKit
 
-/// Manages system permissions (screen recording, accessibility, camera)
+/// Manages system permissions (screen recording, accessibility)
 @MainActor
 @Observable
 final class PermissionService {

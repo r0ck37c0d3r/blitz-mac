@@ -7,12 +7,9 @@
 # Callers, always as the user (it refuses to run as root):
 #   - install.sh, after installing or updating the app: from a terminal, or
 #     for the in-app updater (which runs the install.sh inside the app);
-#   - Contents/Resources/pkg-scripts/postinstall in the app, a shim that execs
-#     this script for the install.sh of releases made before it moved here;
 #   - people building from source, from a terminal.
 #
 # Usage: setup.sh [--help]
-#   --no-launch is accepted and ignored (older install.sh versions pass it).
 #
 # Exit status: 0 when Python 3 + fb-idb and the idb companion are in place,
 # 1 when one is not, ~/.blitz cannot be created, or it runs as root.
@@ -39,7 +36,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd -P)"
 
 for arg in "$@"; do
     case "$arg" in
-        --no-launch) ;;
         -h|--help)
             sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'
             exit 0

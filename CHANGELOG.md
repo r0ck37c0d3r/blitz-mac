@@ -25,6 +25,7 @@
 - Shell integration keeps every byte it does not own, writes through a symlinked rc file, refuses read-only files and files with stray Blitz markers, and writes bash's block to the login file
 - Apple ID web session features (creating apps, attaching in-app purchases, App Review messages) need your permission, asked once. Turn them on or off and sign out in Settings > Apple ID. While they are off, Blitz sends nothing with your Apple ID session
 - The Apple ID session is sent only to App Store Connect and never across a redirect
+- The `asc` commands that use an Apple ID session (`asc web`, `asc validate --deep`) run only while Apple ID web session features are on
 - App Store Connect outages, rate limits and network failures are shown as that error with Retry, not as a missing bundle ID. Rate-limited requests are retried
 - iPad screenshots are required only when the app supports iPad. Submission history shows Apple's current state for each submission
 - Updates install where Blitz runs, with the same checks as the installer, can be cancelled, and always leave a working app. A failed update is reported at the next launch. Updates also refresh Python, fb-idb and the idb companion

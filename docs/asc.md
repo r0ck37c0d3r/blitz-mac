@@ -64,8 +64,17 @@ request (the monetization tab's one-off query goes through
 `https://appstoreconnect.apple.com/iris/...`, and every URL, `links.next` and
 redirect is checked (`IrisService.validatedURL`, `IrisRedirectGuard`). The
 bundled skill scripts that send the cookie open URLs with a urllib opener that
-refuses redirects. `asc web ...` CLI commands keep their own login, which Blitz
-does not control.
+refuses redirects.
+
+**The CLI's own login.** `asc web ...` commands and `asc validate --deep` use
+the same kind of endpoints with a login the CLI keeps itself (`asc web auth
+login`), not Blitz's session. The shim `~/.blitz/bin/asc` refuses both while
+the setting is off: it reads `appleWebSessionAllowed` from
+`~/.blitz/settings.json` with `plutil` on each such call, prints what to turn
+on and exits 1. Root flags before the command (`--profile X web ...`) are
+skipped; `validate` without `--deep` runs. The gate is in the shim only: the
+binary it wraps (`~/.blitz/bin/asc-real`, a Homebrew `asc`) run by its own path
+is not gated.
 
 ## The native API client
 

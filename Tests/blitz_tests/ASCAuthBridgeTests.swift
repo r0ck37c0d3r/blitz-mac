@@ -117,3 +117,76 @@ import Testing
     #expect(removedStore.sessions.values.first?.userEmail == "first@example.com")
     #expect(removedStore.lastKey == removedStore.sessions.keys.first)
 }
+
+/// Runs the shim against a fake `asc` that prints its arguments.
+private func runASCShim(allowed: Bool?, _ arguments: [String]) throws -> (status: Int32, out: String, err: String) {
+    let fileManager = FileManager.default
+    let root = fileManager.temporaryDirectory
+        .appendingPathComponent("asc-shim-\(UUID().uuidString)", isDirectory: true)
+    try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fileManager.removeItem(at: root) }
+
+    let bridge = ASCAuthBridge(blitzRoot: root, fileManager: fileManager)
+    try bridge.installCLIShims()
+    let fake = bridge.binDirectory.appendingPathComponent("asc-real")
+    try "#!/bin/sh\necho \"ran: $*\"\n".write(to: fake, atomically: true, encoding: .utf8)
+    try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    if let allowed {
+        let settings = try JSONSerialization.data(withJSONObject: ["appleWebSessionAllowed": allowed, "showCursor": true])
+        try settings.write(to: bridge.settingsURL)
+    }
+
+    let process = Process()
+    process.executableURL = bridge.ascWrapperURL
+    process.arguments = arguments
+    let out = Pipe(), err = Pipe()
+    process.standardOutput = out
+    process.standardError = err
+    try process.run()
+    let outData = out.fileHandleForReading.readDataToEndOfFile()
+    let errData = err.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return (process.terminationStatus, String(decoding: outData, as: UTF8.self), String(decoding: errData, as: UTF8.self))
+}
+
+@Test func testASCShimRefusesWebSessionCommandsWhileConsentIsOff() throws {
+    let refused: [[String]] = [
+        ["web", "privacy", "pull", "--app", "1"],
+        ["--profile", "Work", "web", "auth", "status"],
+        ["--debug", "web", "apps", "create"],
+        ["validate", "--app", "1", "--deep"],
+        ["validate", "--deep=true", "--app", "1"],
+    ]
+    for allowed in [false, nil] as [Bool?] {
+        for arguments in refused {
+            let result = try runASCShim(allowed: allowed, arguments)
+            #expect(result.status == 1, "\(arguments)")
+            #expect(result.out.isEmpty, "\(arguments)")
+            #expect(result.err.contains("Apple ID web session"), "\(arguments)")
+        }
+    }
+    let message = try runASCShim(allowed: false, ["validate", "--deep"]).err
+    #expect(message.contains("asc validate --deep uses"))
+}
+
+@Test func testASCShimRunsOtherCommandsAndWebCommandsWithConsent() throws {
+    let passes: [[String]] = [
+        ["builds", "list"],
+        ["apps", "list", "--name", "web"],
+        ["--profile", "web", "apps", "list"],
+        ["validate", "--app", "1"],
+        ["validate", "--app", "1", "--deep=false"],
+        ["webhooks", "list"],
+        [],
+    ]
+    for arguments in passes {
+        let result = try runASCShim(allowed: false, arguments)
+        #expect(result.status == 0, "\(arguments)")
+        #expect(result.out == "ran: \(arguments.joined(separator: " "))\n", "\(arguments)")
+    }
+    for arguments in [["web", "privacy", "pull"], ["validate", "--deep"]] {
+        let result = try runASCShim(allowed: true, arguments)
+        #expect(result.status == 0, "\(arguments)")
+        #expect(result.out == "ran: \(arguments.joined(separator: " "))\n", "\(arguments)")
+    }
+}

@@ -33,6 +33,11 @@ struct ASCAuthBridge {
         bridgeDirectory.appendingPathComponent("AuthKey_\(Self.managedProfileName).p8")
     }
 
+    /// Blitz's settings file; the shim reads `appleWebSessionAllowed` from it.
+    var settingsURL: URL {
+        blitzRoot.appendingPathComponent("settings.json")
+    }
+
     var webSessionURL: URL {
         bridgeDirectory.appendingPathComponent("web-session.json")
     }
@@ -181,6 +186,8 @@ struct ASCAuthBridge {
     /// Runs the same `asc` that `ASCCLI.resolveExecutable` picks, with the
     /// same defaults for `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN`, and the
     /// CLI's usage telemetry off (`DO_NOT_TRACK`) unless the caller set it.
+    /// It refuses `asc web ...` and `asc validate --deep` while Apple ID web
+    /// session features are off: those use the CLI's own Apple ID login.
     func wrapperScript() -> String {
         let paths = ASCCLI.candidates(blitzRoot: blitzRoot)
         let candidates = paths.map(shellQuote).joined(separator: " ")
@@ -214,6 +221,42 @@ struct ASCAuthBridge {
 
         if [ -z "${DO_NOT_TRACK:-}" ]; then
             export DO_NOT_TRACK='1'
+        fi
+
+        # Commands that use the Apple ID web session run only while the user
+        # allows that session in Blitz (appleWebSessionAllowed in settings.json).
+        web_command=""
+        skip_next=0
+        for arg in "$@"; do
+            if [ "$skip_next" = 1 ]; then
+                skip_next=0
+                continue
+            fi
+            case "$arg" in
+                -profile|--profile|-error-format|--error-format|-report|--report|-report-file|--report-file)
+                    skip_next=1 ;;
+                -*) ;;
+                web)
+                    web_command="asc web"
+                    break ;;
+                validate)
+                    for flag in "$@"; do
+                        case "$flag" in
+                            -deep=false|--deep=false|-deep=0|--deep=0) ;;
+                            -deep|--deep|-deep=*|--deep=*) web_command="asc validate --deep" ;;
+                        esac
+                    done
+                    break ;;
+                *) break ;;
+            esac
+        done
+
+        if [ -n "$web_command" ]; then
+            allowed="$(/usr/bin/plutil -extract appleWebSessionAllowed raw -o - \(shellQuote(settingsURL.path)) 2>/dev/null || true)"
+            if [ "$allowed" != "true" ]; then
+                echo "asc: $web_command uses your Apple ID web session. Turn on Apple ID web session features in Blitz (Settings > Apple ID, or the asc_web_auth tool), then run the command again." >&2
+                exit 1
+            fi
         fi
 
         exec "$ASC_BIN" "$@"
