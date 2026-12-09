@@ -96,7 +96,7 @@ struct DeviceSelectorView: View {
         }
 
         // 4. Update state and refresh device list
-        manager.bootedDeviceId = sim.udid
+        manager.select(udid: sim.udid)
         await manager.loadSimulators()
 
         // 5. Start streaming the new device

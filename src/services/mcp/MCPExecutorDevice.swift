@@ -36,6 +36,10 @@ extension MCPExecutor {
         if let requested, !requested.isEmpty {
             given = requested
         } else if let selected = state.selected {
+            if let replaced = await MainActor.run(body: { appState.simulatorManager.takeReplacedSelection() }) {
+                return .failure(DeviceTargetError(text: Self.replacedSelectionMessage(
+                    old: state.sims[replaced], oldUDID: replaced, new: state.sims[selected], newUDID: selected)))
+            }
             given = selected
         } else {
             return .failure(DeviceTargetError(text:
@@ -54,6 +58,12 @@ extension MCPExecutor {
         let screen = SimulatorConfigDatabase.exactConfig(name: sim?.name, deviceTypeIdentifier: sim?.deviceTypeIdentifier)
             .map { CGSize(width: $0.widthPoints, height: $0.heightPoints) }
         return .success(DeviceTarget(udid: udid, screenPoints: screen, name: sim?.name))
+    }
+
+    static func replacedSelectionMessage(old: SimulatorInfo?, oldUDID: String, new: SimulatorInfo?, newUDID: String) -> String {
+        "Error: the selected simulator \(old?.name ?? "simulator") (\(oldUDID)) is no longer booted, and Blitz now selects "
+            + "\(new?.name ?? "simulator") (\(newUDID)). Nothing was done. Call the tool again to use that one, "
+            + "or pick a simulator with simulator_select_device."
     }
 
     /// Why the device tools cannot act on `udid`, or nil when they can. An empty

@@ -1500,7 +1500,11 @@ extension MCPExecutor {
         let raw = await MainActor.run { () -> [String: Any] in
             let asc = appState.ascManager
             guard let appId = asc.app?.id else {
-                return ["error": "No app connected. Set up ASC credentials first.", "failed": true]
+                // An App Store Connect app can be open without a local project.
+                let message = appState.activeProjectId == nil
+                    ? Self.noProjectOpenMessage
+                    : "No App Store Connect app is loaded for this project. get_tab_state tab=overview says why."
+                return ["error": message, "failed": true]
             }
 
             let requestedVersion = args["version"] as? String

@@ -289,6 +289,7 @@ actor MCPExecutor {
             return await executeSettingsSave()
 
         case "get_rejection_feedback":
+            await waitForASCProjectData()
             return try await executeGetRejectionFeedback(arguments)
         case "get_tab_state":
             return try await executeGetTabState(arguments)
@@ -302,6 +303,7 @@ actor MCPExecutor {
         case "asc_select_version":
             return try await executeASCSelectVersion(arguments)
         case "asc_create_version":
+            await waitForASCProjectData()
             return try await executeASCCreateVersion(arguments)
         case "screenshots_switch_localization":
             return try await executeScreenshotsSwitchLocalization(arguments)
@@ -314,6 +316,7 @@ actor MCPExecutor {
         case "screenshots_save":
             return try await executeScreenshotsSave(arguments)
         case "asc_open_submit_preview":
+            await waitForASCProjectData()
             return await executeASCOpenSubmitPreview()
         case "asc_create_iap":
             return try await executeASCCreateIAP(arguments)

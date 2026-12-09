@@ -158,3 +158,39 @@ private func sim(_ udid: String, _ state: String) -> SimulatorInfo {
     #expect(DeviceToolRunner.settleSeconds(after: .typeText("a")) == 0.5)
     #expect(DeviceToolRunner.settleSeconds(after: nil) == 0.5)
 }
+
+// MARK: - Third field-test round
+
+@Test func quitLeavesASimulatorSomeoneElseBootedAgain() {
+    var ledger = SimulatorBootLedger()
+    ledger.recordBoot(udid: "SAME", didBoot: true, bootPID: 100)
+    ledger.recordBoot(udid: "REBOOTED", didBoot: true, bootPID: 200)
+    ledger.recordBoot(udid: "STOPPED", didBoot: true, bootPID: 300)
+    ledger.recordBoot(udid: "NOPID", didBoot: true, bootPID: nil)
+    // The cached list is stale: it still shows every device as booted.
+    let list = ["SAME", "REBOOTED", "STOPPED", "NOPID"].map { sim($0, booted: true) }
+    let current: [String: Int32] = ["SAME": 100, "REBOOTED": 201]
+    #expect(ledger.udidsToShutDownAtQuit(simulators: list, currentBootPID: { current[$0] }) == ["NOPID", "SAME"])
+}
+
+@Test func replacedSelectionMessageNamesBothSimulators() {
+    let message = MCPExecutor.replacedSelectionMessage(
+        old: sim("OLD", "Shutdown"), oldUDID: "OLD", new: sim("NEW", "Booted"), newUDID: "NEW")
+    #expect(message.hasPrefix("Error: the selected simulator iPhone 17e (OLD) is no longer booted"))
+    #expect(message.contains("(NEW)"))
+    #expect(message.contains("Nothing was done"))
+}
+
+@MainActor @Test func explicitSelectionClearsTheReplacedSelection() {
+    let manager = SimulatorManager()
+    #expect(manager.takeReplacedSelection() == nil)
+    manager.select(udid: "A")
+    #expect(manager.bootedDeviceId == "A")
+    #expect(manager.takeReplacedSelection() == nil)
+}
+
+@Test func projectOpenSaysWhenAppStoreConnectIsStillLoading() {
+    #expect(MCPExecutor.projectOpenedMessage(projectId: "p", ascReady: true, stillLoading: false) == "Opened project: p")
+    #expect(MCPExecutor.projectOpenedMessage(projectId: "p", ascReady: false, stillLoading: false) == "Opened project: p")
+    #expect(MCPExecutor.projectOpenedMessage(projectId: "p", ascReady: false, stillLoading: true).contains("still loading"))
+}

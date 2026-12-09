@@ -4,6 +4,8 @@ extension MCPExecutor {
     // MARK: - App State Tools
 
     func executeAppGetState() async throws -> [String: Any] {
+        // A fresh list, so `bootedSimulator` is not a device that has stopped.
+        await appState.simulatorManager.loadSimulators()
         let state = await MainActor.run { () -> [String: Any] in
             var result: [String: Any] = [
                 "activeTab": appState.activeTab.rawValue,

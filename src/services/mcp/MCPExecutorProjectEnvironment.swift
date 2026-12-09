@@ -37,7 +37,16 @@ extension MCPExecutor {
         storage.updateLastOpened(projectId: projectId)
         await MainActor.run { appState.activeProjectId = projectId }
         await appState.projectManager.loadProjects()
-        return mcpText("Opened project: \(projectId)")
+        // Answer once the App Store Connect data is in, so the next call does
+        // not read the empty state of a project that is still loading.
+        let ascReady = await waitForASCProjectData()
+        let stillLoading = await MainActor.run { appState.ascManager.isLoadingApp || appState.ascManager.isLoadingTab[.app] == true }
+        return mcpText(Self.projectOpenedMessage(projectId: projectId, ascReady: ascReady, stillLoading: stillLoading))
+    }
+
+    static func projectOpenedMessage(projectId: String, ascReady: Bool, stillLoading: Bool) -> String {
+        if ascReady || !stillLoading { return "Opened project: \(projectId)" }
+        return "Opened project: \(projectId). App Store Connect data is still loading; get_tab_state tab=overview waits for it."
     }
 
     func executeProjectCreate(_ args: [String: Any]) async throws -> [String: Any] {
@@ -187,7 +196,7 @@ extension MCPExecutor {
                 return Self.toolError("Could not boot \(known.name) (\(udid)): \(error.localizedDescription)")
             }
         }
-        await MainActor.run { appState.simulatorManager.bootedDeviceId = udid }
+        await MainActor.run { appState.simulatorManager.select(udid: udid) }
         await appState.simulatorManager.loadSimulators()
 
         // Report what is actually stored, which differs if the device did not boot.

@@ -315,6 +315,42 @@ extension MCPExecutor {
         return mcpJSON(result)
     }
 
+    /// Waits until the open project's App Store Connect app and overview data
+    /// (versions, builds) are loaded. Right after `project_open` they are still
+    /// empty, and a tool that answered then would report "no version" for an
+    /// app that has one. False when there is no project, no credentials, no app,
+    /// or the load failed or took too long.
+    @discardableResult
+    func waitForASCProjectData() async -> Bool {
+        let project = await MainActor.run { appState.activeProject.map { ($0.id, $0.metadata.bundleIdentifier) } }
+        guard let (projectId, bundleId) = project else { return false }
+        let asc = await MainActor.run { appState.ascManager }
+        // The window resets ASC state when the project changes; let that happen
+        // first so it cannot wipe what is loaded here.
+        _ = await Self.waitUntil(seconds: 3) { asc.loadedProjectId == projectId }
+        await asc.loadCredentials(for: projectId, bundleId: bundleId)
+        guard await MainActor.run(body: { asc.credentials != nil && asc.app != nil }) else { return false }
+        _ = await loadASCTabIfNeeded(.app)
+        // The window may have started the same load; wait for that one too.
+        _ = await Self.waitUntil(seconds: Self.tabLoadWait) {
+            asc.loadedTabs.contains(.app) || (asc.isLoadingTab[.app] != true && !asc.isLoadingApp)
+        }
+        if await MainActor.run(body: { asc.loadedTabs.contains(.app) }) { return true }
+        // A load that was skipped because another one was just ending: once more.
+        _ = await loadASCTabIfNeeded(.app)
+        return await MainActor.run { asc.loadedTabs.contains(.app) }
+    }
+
+    /// Polls `condition` on the main actor until it holds, at most `seconds`.
+    static func waitUntil(seconds: Double, _ condition: @escaping @MainActor () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while true {
+            if await MainActor.run(body: condition) { return true }
+            if Date() >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
     enum ASCTabLoadOutcome: Equatable { case alreadyLoaded, finished, timedOut }
 
     /// Seconds `get_tab_state` waits for a tab's first load.
