@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Thread-safe collector that keeps enough process output to surface the
@@ -175,6 +176,80 @@ actor BuildPipelineService {
         try data.write(to: url, options: .atomic)
     }
 
+    // MARK: - Project checks
+
+    /// A problem that stops signing setup or a build before anything is changed.
+    struct PipelineError: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// The first `.xcodeproj/project.pbxproj` in the project folder or its `ios`, `macos`, `apple` subfolder.
+    static func pbxprojURL(projectPath: String) -> URL? {
+        let fm = FileManager.default
+        let projectURL = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath()
+        for dir in [projectURL] + ["ios", "macos", "apple"].map({ projectURL.appendingPathComponent($0) }) {
+            guard let match = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
+                .first(where: { $0.pathExtension == "xcodeproj" }) else { continue }
+            let url = match.appendingPathComponent("project.pbxproj")
+            return fm.fileExists(atPath: url.path) ? url : nil
+        }
+        return nil
+    }
+
+    /// Whether a project file has a target that ships inside the app with its
+    /// own bundle identifier and provisioning profile: an app extension, a
+    /// watch app or an App Clip.
+    static func hasEmbeddedTargets(pbxproj content: String) -> Bool {
+        ["app-extension", "extensionkit-extension", "watchkit", "watchapp", "on-demand-install-capable"].contains { kind in
+            content.range(of: #"productType\s*=\s*"com\.apple\.product-type\.[a-z0-9.-]*"# + kind, options: .regularExpression) != nil
+        }
+    }
+
+    /// The signing and build tools give every target the app's bundle
+    /// identifier and one provisioning profile, so they refuse a project with
+    /// an embedded target instead of damaging it.
+    static func embeddedTargetProblem(projectPath: String, tool: String) -> PipelineError? {
+        guard let url = pbxprojURL(projectPath: projectPath),
+              let content = try? String(contentsOf: url, encoding: .utf8),
+              hasEmbeddedTargets(pbxproj: content) else { return nil }
+        return PipelineError(message: "\(tool) works only for apps with one target. This project has an app extension, watch app or App Clip target, "
+            + "which needs its own bundle identifier and provisioning profile. Nothing was changed. "
+            + "Archive and export the app with Xcode or xcodebuild, then upload the .ipa with app_store_upload.")
+    }
+
+    /// SHA-1 fingerprints (upper-case hex) of the code-signing identities in
+    /// the keychain, from `security find-identity -v -p codesigning`.
+    static func identityFingerprints(inFindIdentityOutput output: String) -> Set<String> {
+        var result = Set<String>()
+        for line in output.split(separator: "\n") {
+            let words = line.split(separator: " ")
+            if words.count >= 2, words[1].count == 40, words[1].allSatisfy(\.isHexDigit) {
+                result.insert(words[1].uppercased())
+            }
+        }
+        return result
+    }
+
+    static func fingerprint(of certificate: ASCCertificate) -> String? {
+        guard let content = certificate.attributes.certificateContent, let der = Data(base64Encoded: content) else { return nil }
+        return Insecure.SHA1.hash(data: der).map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// The certificate to sign with: the first whose private key is in the
+    /// keychain. `hasLocalKey` is false when none is, and the first is returned.
+    static func signingCertificate(among certificates: [ASCCertificate], keychain: Set<String>) -> (certificate: ASCCertificate, hasLocalKey: Bool)? {
+        if let usable = certificates.first(where: { fingerprint(of: $0).map(keychain.contains) ?? false }) {
+            return (usable, true)
+        }
+        return certificates.first.map { ($0, false) }
+    }
+
+    private func keychainIdentityFingerprints() async -> Set<String> {
+        let output = (try? await ProcessRunner.run("/usr/bin/security", arguments: ["find-identity", "-v", "-p", "codesigning"], timeout: 30)) ?? ""
+        return Self.identityFingerprints(inFindIdentityOutput: output)
+    }
+
     // MARK: - Setup Signing
 
     struct SigningResult {
@@ -194,6 +269,7 @@ actor BuildPipelineService {
         platform: ProjectPlatform = .iOS,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> SigningResult {
+        if let problem = Self.embeddedTargetProblem(projectPath: projectPath, tool: "app_store_setup_signing") { throw problem }
         var state = loadSigningState(bundleId: bundleId)
         var log: [String] = []
 
@@ -235,34 +311,33 @@ actor BuildPipelineService {
         // 2. Distribution certificate
         // For macOS: prefer existing universal DISTRIBUTION cert (Apple Distribution) since
         // Xcode uses it by default. Only fall back to MAC_APP_DISTRIBUTION if none found.
+        // A saved certificate can be revoked or expire; a profile made with it is then invalid too.
+        let certTypes = isMacOS ? ["DISTRIBUTION", certType] : [certType]
+        var teamCertificates: [ASCCertificate] = []
+        for type in certTypes {
+            emit("Checking \(type) certificates...")
+            teamCertificates += try await ascService.fetchCertificates(type: type)
+        }
+        if let saved = state.certificateId, !teamCertificates.contains(where: { $0.id == saved }) {
+            emit("The saved certificate \(saved) is no longer on the team. Choosing a certificate again...")
+            state.certificateId = nil
+            state.profileUUID = nil
+            state.profileName = nil
+            try saveSigningState(state, bundleId: bundleId)
+        }
+
         let certificateId: String
         if let existing = state.certificateId {
             emit("\(certType) certificate already configured: \(existing)")
             certificateId = existing
         } else {
-            var foundCert: ASCCertificate?
-
-            // For macOS, first check for universal DISTRIBUTION cert (Apple Distribution)
-            if isMacOS {
-                emit("Checking DISTRIBUTION (Apple Distribution) certificates...")
-                let universalCerts = try await ascService.fetchCertificates(type: "DISTRIBUTION")
-                foundCert = universalCerts.first
-                if let cert = foundCert {
-                    emit("Using existing Apple Distribution certificate: \(cert.attributes.displayName ?? cert.id)")
+            let keychain = await keychainIdentityFingerprints()
+            if let choice = Self.signingCertificate(among: teamCertificates, keychain: keychain) {
+                let cert = choice.certificate
+                emit("Using existing certificate: \(cert.attributes.displayName ?? cert.id)")
+                if !choice.hasLocalKey {
+                    emit("Warning: no distribution certificate of this team has its private key in this Mac's keychain. The export step fails without it: import the certificate's .p12, or revoke one certificate so Blitz can create a new one.")
                 }
-            }
-
-            // Check platform-specific cert type
-            if foundCert == nil {
-                emit("Checking \(certType) certificates...")
-                let certs = try await ascService.fetchCertificates(type: certType)
-                foundCert = certs.first
-                if let cert = foundCert {
-                    emit("Using existing certificate: \(cert.attributes.displayName ?? cert.id)")
-                }
-            }
-
-            if let cert = foundCert {
                 certificateId = cert.id
             } else {
                 emit("No distribution certificate found. Creating \(certType)...")
@@ -343,9 +418,10 @@ actor BuildPipelineService {
                     profileType: profileType
                 )
             } catch let ascErr as ASCError where ascErr.isConflict {
-                // Duplicate profile name — delete existing and retry
-                emit("Profile name conflict. Deleting existing duplicates...")
+                // A 409 has other causes too; retry only when a profile with this name exists.
                 let existing = try await ascService.fetchProfiles(name: profileName)
+                guard !existing.isEmpty else { throw ascErr }
+                emit("Profile name conflict. Deleting existing duplicates...")
                 for old in existing {
                     try? await ascService.deleteProfile(id: old.id)
                     emit("Deleted duplicate profile: \(old.id)")
@@ -581,7 +657,8 @@ actor BuildPipelineService {
             for entry in entries where entry.pathExtension == "xcodeproj" {
                 let pbxprojURL = entry.appendingPathComponent("project.pbxproj")
                 guard fm.fileExists(atPath: pbxprojURL.path),
-                      var content = try? String(contentsOf: pbxprojURL, encoding: .utf8) else { continue }
+                      var content = try? String(contentsOf: pbxprojURL, encoding: .utf8),
+                      !Self.hasEmbeddedTargets(pbxproj: content) else { continue }
                 let pattern = try! NSRegularExpression(pattern: "PRODUCT_BUNDLE_IDENTIFIER = [^;]*;")
                 let replacement = "PRODUCT_BUNDLE_IDENTIFIER = \(bundleId);"
                 let range = NSRange(content.startIndex..., in: content)
@@ -599,25 +676,7 @@ actor BuildPipelineService {
     }
 
     private func configurePbxproj(projectPath: String, teamId: String, bundleId: String) async throws {
-        // Find .xcodeproj in root or common subdirectories
-        let projectURL = URL(fileURLWithPath: projectPath).resolvingSymlinksInPath()
-        var searchDirs = [projectURL]
-        for name in ["ios", "macos", "apple"] {
-            let sub = projectURL.appendingPathComponent(name)
-            if fm.fileExists(atPath: sub.path) { searchDirs.append(sub) }
-        }
-        var xcodeprojURL: URL?
-        for dir in searchDirs {
-            if let match = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil))?
-                .first(where: { $0.pathExtension == "xcodeproj" }) {
-                xcodeprojURL = match
-                break
-            }
-        }
-        guard let xcodeprojURL else { return }
-
-        let pbxprojURL = xcodeprojURL.appendingPathComponent("project.pbxproj")
-        guard fm.fileExists(atPath: pbxprojURL.path) else { return }
+        guard let pbxprojURL = Self.pbxprojURL(projectPath: projectPath) else { return }
 
         var content = try String(contentsOf: pbxprojURL, encoding: .utf8)
 
@@ -694,6 +753,7 @@ actor BuildPipelineService {
         platform: ProjectPlatform = .iOS,
         onProgress: @escaping @Sendable (String) -> Void
     ) async throws -> BuildResult {
+        if let problem = Self.embeddedTargetProblem(projectPath: projectPath, tool: "app_store_build") { throw problem }
         var log: [String] = []
 
         func emit(_ msg: String) {

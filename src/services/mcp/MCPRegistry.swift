@@ -147,7 +147,7 @@ enum MCPRegistry {
         // -- Rejection Feedback --
         tools.append(tool(
             name: "get_rejection_feedback",
-            description: "Get Apple's detailed rejection feedback (guideline violations, reviewer messages) for the current or specified app version. Returns cached data — no Apple ID auth required. Use this when an app is rejected to understand what needs to be fixed.",
+            description: "Get Apple's detailed rejection feedback (guideline violations, reviewer messages) for the current or specified app version. App Review messages are read with the Apple ID web session: when Apple ID web session features are off or nobody is signed in, the result says to call asc_web_auth first. Use this when an app is rejected to understand what needs to be fixed.",
             properties: [
                 "version": ["type": "string", "description": "Version string to get feedback for (e.g. \"1.0.0\"). Defaults to the latest rejected version."]
             ],
@@ -375,7 +375,7 @@ enum MCPRegistry {
         // -- Build Pipeline --
         tools.append(tool(
             name: "app_store_setup_signing",
-            description: "Set up code signing for iOS or macOS: registers bundle ID, creates distribution certificate (and installer certificate for macOS), installs provisioning profile, and configures the Xcode project. Automatically detects platform from project metadata. Idempotent — re-running skips completed steps.",
+            description: "Set up code signing for iOS or macOS: registers bundle ID, creates distribution certificate (and installer certificate for macOS), installs provisioning profile, and configures the Xcode project. Automatically detects platform from project metadata. Idempotent — re-running skips completed steps, and a saved certificate that left the team is replaced. For apps with one target: a project with an app extension, watch app or App Clip is refused and left unchanged.",
             properties: [
                 "teamId": ["type": "string", "description": "Apple Developer Team ID (optional if already saved in project metadata)"]
             ],
@@ -384,7 +384,7 @@ enum MCPRegistry {
 
         tools.append(tool(
             name: "app_store_build",
-            description: "Build an IPA for App Store submission. Archives the Xcode project and exports a signed IPA.",
+            description: "Build an IPA for App Store submission. Archives the Xcode project and exports a signed IPA. For apps with one target: a project with an app extension, watch app or App Clip is refused; build it with Xcode or xcodebuild and pass the .ipa to app_store_upload.",
             properties: [
                 "scheme": ["type": "string", "description": "Xcode scheme (auto-detected if omitted)"],
                 "configuration": ["type": "string", "description": "Build configuration (default: Release)"]

@@ -283,7 +283,7 @@ struct AccessibilityElement: Equatable, Sendable {
 /// Turns the raw accessibility list into the short text `device_describe_screen` returns.
 ///
 /// Filtering follows the summary the `@blitzdev/iphone-mcp` package gave agents
-/// (MIT, blitzdotdev/iPhone-mcp): drop unlabeled `Other` containers, drop elements
+/// (MIT, blitzdotdev/iPhone-mcp): drop unlabeled containers, drop elements
 /// whose centre is off screen, drop duplicates.
 enum AccessibilitySummary {
     static let maxElements = 200
@@ -309,7 +309,8 @@ enum AccessibilitySummary {
         var seen = Set<String>()
         return elements.filter { element in
             if element.type == "Application" { return false }
-            if element.type == "Other", element.label == nil, element.identifier == nil { return false }
+            // A container with nothing to read or tap by: `Other`, `Group`, …
+            if !element.isInteractive, element.label == nil, element.identifier == nil, element.value == nil { return false }
             let c = element.center
             guard c.x >= 0, c.y >= 0, c.x <= screen.width, c.y <= screen.height else { return false }
             let key = "\(element.type)|\(element.label ?? "")|\(element.identifier ?? "")|\(element.frame)"
@@ -385,7 +386,12 @@ enum AccessibilitySummary {
         ]
         lines += notes
         if shown.isEmpty {
-            lines.append("No elements on screen. If an app is starting, wait and describe again.")
+            // idb answers with one empty `Application` when the simulator's accessibility service is down.
+            lines.append(elements.contains { $0.type != "Application" }
+                ? "No elements on screen. If an app is starting, wait and describe again."
+                : "The simulator's accessibility service returned no elements. If an app is starting, wait and describe again. "
+                    + "If device_screenshot shows a screen with content, the service is not answering on this boot: "
+                    + "shut the simulator down and boot it again (xcrun simctl shutdown <udid>, then xcrun simctl boot <udid>).")
         }
         for element in shown.prefix(maxElements) {
             lines.append(line(for: element))

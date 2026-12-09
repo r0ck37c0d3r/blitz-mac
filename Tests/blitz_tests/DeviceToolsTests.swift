@@ -790,3 +790,23 @@ private func element(_ type: String, _ label: String?, _ x: Double, _ y: Double,
     #expect(SimulatorManager.selectionChange(previous: nil, now: "X", stopped: "X") == (nil, nil))
     #expect(SimulatorManager.selectionChange(previous: nil, now: "Y", stopped: nil) == (nil, nil))
 }
+
+@Test func anEmptyAccessibilityTreeIsReportedAsTheServiceNotAnswering() {
+    let app = AccessibilityElement(type: "Application", label: nil, value: nil, identifier: nil, frame: .zero)
+    let text = AccessibilitySummary.render([app], fallbackScreen: CGSize(width: 390, height: 844))
+    #expect(text.contains("accessibility service returned no elements"))
+    #expect(text.contains("simctl shutdown"))
+
+    let offScreen = AccessibilityElement(type: "Button", label: "Later", value: nil, identifier: nil, frame: CGRect(x: 0, y: 2000, width: 50, height: 50))
+    let other = AccessibilitySummary.render([app, offScreen], fallbackScreen: CGSize(width: 390, height: 844))
+    #expect(other.contains("No elements on screen."))
+}
+
+@Test func unlabeledContainersOfAnyTypeAreLeftOut() {
+    let screen = CGSize(width: 390, height: 844)
+    let frame = CGRect(x: 0, y: 47, width: 390, height: 797)
+    let group = AccessibilityElement(type: "Group", label: nil, value: nil, identifier: nil, frame: frame)
+    let named = AccessibilityElement(type: "Group", label: "Filters", value: nil, identifier: nil, frame: frame)
+    let button = AccessibilityElement(type: "Button", label: nil, value: nil, identifier: nil, frame: CGRect(x: 10, y: 100, width: 44, height: 44))
+    #expect(AccessibilitySummary.visibleElements([group, named, button], screen: screen) == [named, button])
+}

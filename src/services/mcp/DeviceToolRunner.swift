@@ -259,7 +259,9 @@ struct DeviceToolRunner: Sendable {
             guard let element = candidates.first(where: { candidate in !covered.contains { $0.element == candidate } }) else {
                 let cover = covered[0]
                 let all = candidates.count > 1 ? "Each of the \(candidates.count) on-screen elements" : "The element"
-                throw DeviceStep.ParseError(message: "\(all) with \(what) is under another element at its centre (\(AccessibilitySummary.line(for: cover.by))), so a tap would not reach it; scroll it clear with device_swipe first. Nothing was tapped.")
+                // A hit in the status bar returns whichever of its items is nearest, so naming it would mislead.
+                let under = cover.byStatusBar ? "under the status bar" : "under another element at its centre (\(AccessibilitySummary.line(for: cover.by)))"
+                throw DeviceStep.ParseError(message: "\(all) with \(what) is \(under), so a tap would not reach it; scroll it clear with device_swipe first. Nothing was tapped.")
             }
             let c = element.center
             var note = " on \(AccessibilitySummary.line(for: element))"
@@ -299,6 +301,7 @@ struct DeviceToolRunner: Sendable {
     struct CoveredElement: Equatable {
         let element: AccessibilityElement
         let by: AccessibilityElement
+        var byStatusBar = false
     }
 
     /// The elements of `candidates` that something else covers at their centre.
@@ -316,7 +319,7 @@ struct DeviceToolRunner: Sendable {
                   AccessibilitySummary.isCovered(element, hit: hit.element, hitIsStatusBar: hit.isStatusBar) else {
                 continue
             }
-            covered.append(CoveredElement(element: element, by: hit.element))
+            covered.append(CoveredElement(element: element, by: hit.element, byStatusBar: hit.isStatusBar))
         }
         return covered
     }

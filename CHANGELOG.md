@@ -46,6 +46,9 @@
 - Agents attach in-app purchases and subscriptions for review through the official App Store Connect API first; the Apple ID web session route is the fallback
 - `get_rejection_feedback` asks for the Apple ID session through `asc_web_auth` when it has none, instead of pointing to the Overview tab
 - `device_type_text` reminds agents that text goes to the focused field and to check the screen after typing
+- Signing setup replaces a saved distribution certificate that is no longer on your team, and prefers a certificate whose private key is on this Mac
+- Signing setup and builds through Blitz are for apps with one target. A project with an app extension, watch app or App Clip is left unchanged; before, every target got the app's bundle identifier
+- When the simulator's accessibility service returns nothing, the screen description says so and how to recover
 
 ## 1.0.35
 - Blitz now detects all of your apps in App Store Connect and imports them into the dashboard, no more manual bundleID setup for existing projects. 

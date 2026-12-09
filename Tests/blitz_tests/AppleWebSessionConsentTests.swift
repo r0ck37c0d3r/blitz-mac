@@ -76,7 +76,7 @@ private let irisURL = URL(string: "https://appstoreconnect.apple.com/iris/v1/app
     #expect(payload["success"] as? Bool == false)
     #expect(payload["declined"] as? Bool == true)
     let message = payload["message"] as? String ?? ""
-    #expect(message.contains("has not turned on Apple ID web session features"))
+    #expect(message.contains("answered Not Now") && message.contains("not a timeout"))
     #expect(message.contains("Do not look for another way"))
 }
 

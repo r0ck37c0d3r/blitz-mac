@@ -69,7 +69,7 @@ enum AppleWebAuthResult: Equatable {
             return [
                 "success": false,
                 "declined": true,
-                "message": "The user has not turned on Apple ID web session features in Blitz. Tell the user that this task needs them. Do not look for another way to use the Apple ID web session or Apple's internal App Store Connect endpoints."
+                "message": "The user answered Not Now when Blitz asked to turn on Apple ID web session features (this is the user's answer, not a timeout). Tell the user that this task needs them. Do not look for another way to use the Apple ID web session or Apple's internal App Store Connect endpoints."
             ]
         case .cancelled:
             return [

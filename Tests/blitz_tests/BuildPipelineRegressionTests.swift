@@ -133,3 +133,58 @@ import Testing
         #expect(text.contains("keychain"))
     }
 }
+
+@Test func projectsWithEmbeddedTargetsAreRecognised() {
+    let app = "productType = \"com.apple.product-type.application\";\n\t\t\tproductType = \"com.apple.product-type.bundle.unit-test\";"
+    #expect(!BuildPipelineService.hasEmbeddedTargets(pbxproj: app))
+    for kind in ["app-extension", "app-extension.messages", "extensionkit-extension", "watchkit2-extension",
+                 "application.watchapp2", "application.on-demand-install-capable"] {
+        #expect(BuildPipelineService.hasEmbeddedTargets(pbxproj: app + "\nproductType = \"com.apple.product-type.\(kind)\";"), "\(kind)")
+    }
+}
+
+@Test func signingToolsRefuseAProjectWithAnExtensionAndLeaveItUnchanged() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("blitz-pipeline-\(UUID().uuidString)")
+    let proj = root.appendingPathComponent("App.xcodeproj")
+    try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let content = """
+    productType = "com.apple.product-type.application";
+    productType = "com.apple.product-type.app-extension";
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.app;
+    PRODUCT_BUNDLE_IDENTIFIER = com.example.app.share;
+    """
+    let file = proj.appendingPathComponent("project.pbxproj")
+    try content.write(to: file, atomically: true, encoding: .utf8)
+
+    let problem = BuildPipelineService.embeddedTargetProblem(projectPath: root.path, tool: "app_store_build")
+    #expect(problem?.message.contains("Nothing was changed") == true)
+    await BuildPipelineService().updateBundleIdInPbxproj(projectPath: root.path, bundleId: "com.other")
+    #expect(try String(contentsOf: file, encoding: .utf8) == content)
+
+    try "productType = \"com.apple.product-type.application\";".write(to: file, atomically: true, encoding: .utf8)
+    #expect(BuildPipelineService.embeddedTargetProblem(projectPath: root.path, tool: "app_store_build") == nil)
+}
+
+@Test func signingPrefersTheCertificateWhoseKeyIsInTheKeychain() throws {
+    func cert(_ id: String, _ bytes: [UInt8]) throws -> ASCCertificate {
+        let json = """
+        {"id":"\(id)","attributes":{"certificateType":"DISTRIBUTION","certificateContent":"\(Data(bytes).base64EncodedString())"}}
+        """
+        return try JSONDecoder().decode(ASCCertificate.self, from: Data(json.utf8))
+    }
+    let first = try cert("A", [1, 2, 3]), second = try cert("B", [4, 5, 6])
+    let output = """
+      1) 0000000000000000000000000000000000000000 "Apple Development: x (TEAM)"
+      2) \(try #require(BuildPipelineService.fingerprint(of: second)).lowercased()) "Apple Distribution: x (TEAM)"
+         2 valid identities found
+    """
+    let keychain = BuildPipelineService.identityFingerprints(inFindIdentityOutput: output)
+    #expect(keychain.count == 2)
+
+    let choice = try #require(BuildPipelineService.signingCertificate(among: [first, second], keychain: keychain))
+    #expect(choice.certificate.id == "B" && choice.hasLocalKey)
+    let none = try #require(BuildPipelineService.signingCertificate(among: [first], keychain: keychain))
+    #expect(none.certificate.id == "A" && !none.hasLocalKey)
+    #expect(BuildPipelineService.signingCertificate(among: [], keychain: keychain) == nil)
+}
