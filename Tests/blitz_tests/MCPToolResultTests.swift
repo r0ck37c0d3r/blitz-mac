@@ -124,3 +124,37 @@ private func textResult(_ text: String) -> [String: Any] {
     let description = tool?["description"] as? String ?? ""
     #expect(description.contains(DeviceToolRunner.typingFocusNote))
 }
+
+// MARK: - Second field-test round
+
+private func sim(_ udid: String, _ state: String) -> SimulatorInfo {
+    SimulatorInfo(udid: udid, name: "iPhone 17e", state: state, deviceTypeIdentifier: nil, lastBootedAt: nil)
+}
+
+@Test func deviceToolsRefuseUnknownAndShutDownSimulators() {
+    let sims = [sim("A", "Booted"), sim("B", "Shutdown")]
+    #expect(MCPExecutor.deviceTargetProblem(udid: "A", simulators: sims) == nil)
+    let unknown = MCPExecutor.deviceTargetProblem(udid: "C", simulators: sims)
+    #expect(unknown?.hasPrefix("Error: no simulator has the udid C") == true)
+    #expect(unknown?.contains("simulator_list_devices") == true)
+    let shutDown = MCPExecutor.deviceTargetProblem(udid: "B", simulators: sims)
+    #expect(shutDown?.contains("is not booted (state: Shutdown)") == true)
+    #expect(shutDown?.contains("simulator_select_device") == true)
+    // simctl gave no list: do not block the call.
+    #expect(MCPExecutor.deviceTargetProblem(udid: "C", simulators: []) == nil)
+}
+
+@Test func bootLedgerForgetsSimulatorsSomeoneElseShutDown() {
+    var ledger = SimulatorBootLedger()
+    ledger.recordBoot(udid: "A", didBoot: true)
+    ledger.recordBoot(udid: "B", didBoot: true)
+    ledger.forgetStopped(simulators: [sim("A", "Shutdown"), sim("B", "Booted")])
+    // A was shut down elsewhere; if the user boots it again it is theirs.
+    #expect(ledger.udidsToShutDownAtQuit(simulators: [sim("A", "Booted"), sim("B", "Booted")]) == ["B"])
+}
+
+@Test func describeAfterWaitsLongerAfterAHardwareButton() {
+    #expect(DeviceToolRunner.settleSeconds(after: .pressButton(.lock)) == 1.5)
+    #expect(DeviceToolRunner.settleSeconds(after: .typeText("a")) == 0.5)
+    #expect(DeviceToolRunner.settleSeconds(after: nil) == 0.5)
+}

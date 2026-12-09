@@ -323,7 +323,7 @@ struct DeviceToolRunner: Sendable {
         }
 
         if arguments["describeAfter"] as? Bool == true {
-            try? await sleep(0.5)
+            try? await sleep(Self.settleSeconds(after: steps.last))
             do {
                 lines.append("")
                 lines.append(try await describe(target: target, arguments: [:]))
@@ -332,6 +332,13 @@ struct DeviceToolRunner: Sendable {
             }
         }
         return text(lines.joined(separator: "\n"))
+    }
+
+    /// Pause before `describeAfter`. A hardware button (lock, home) starts a
+    /// longer transition, during which the tree still shows the old screen.
+    static func settleSeconds(after step: DeviceStep?) -> Double {
+        if case .pressButton = step { return 1.5 }
+        return 0.5
     }
 
     // MARK: - Screenshot

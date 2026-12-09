@@ -10,6 +10,7 @@
 - The App Store review agent ships inside the app
 - Build uploads can run as long as App Store processing takes
 - No telemetry. App Wall is removed
+- Device tools answer at once, with what to do next, when the simulator is shut down or the udid is unknown
 - New projects no longer let agents run curl without asking, and the shared agent folder no longer pre-approves python3
 - Credential files are readable only by you, and agent launches leave no Blitz variables in your shell
 - One-line install script, and a separate dev build that can sit next to the release build

@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 @MainActor
 @Observable
@@ -10,11 +11,13 @@ final class SimulatorManager {
     var bootingDeviceName: String?
     /// Simulators Blitz booted in this run (see `SimulatorBootLedger`).
     private(set) var bootLedger = SimulatorBootLedger()
+    private static let logger = Logger(subsystem: "com.blitz.macos", category: "Simulator")
 
     /// Records the result of a `SimulatorService.boot` call made by Blitz:
     /// `didBoot` is false when the device was already booted.
     func recordBoot(udid: String, didBoot: Bool) {
         bootLedger.recordBoot(udid: udid, didBoot: didBoot)
+        Self.logger.notice("Simulator \(udid, privacy: .public): \(didBoot ? "booted by Blitz" : "was already booted, not Blitz's to shut down", privacy: .public)")
     }
 
     /// Records that Blitz shut a simulator down.
@@ -36,6 +39,7 @@ final class SimulatorManager {
                 )
             }
             bootedDeviceId = Self.resolveSelection(current: bootedDeviceId, simulators: simulators)
+            bootLedger.forgetStopped(simulators: simulators)
         } catch {
             print("Failed to load simulators: \(error)")
         }
@@ -92,6 +96,7 @@ final class SimulatorManager {
     /// and does not wait for it, so quitting is not held up. Called on app quit.
     func shutdownBlitzBootedSimulators() {
         for udid in bootLedger.udidsToShutDownAtQuit(simulators: simulators) {
+            Self.logger.notice("Quit: shutting down simulator \(udid, privacy: .public), booted by Blitz")
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
             process.arguments = ["simctl", "shutdown", udid]
@@ -116,6 +121,13 @@ struct SimulatorBootLedger: Equatable {
 
     func didBoot(_ udid: String) -> Bool {
         bootedByBlitz.contains(udid)
+    }
+
+    /// Drops devices the list shows as no longer booted: someone else shut them
+    /// down, so a later boot of the same device is not Blitz's.
+    mutating func forgetStopped(simulators: [SimulatorInfo]) {
+        let stopped = Set(simulators.filter { !$0.isBooted }.map(\.udid))
+        bootedByBlitz.subtract(stopped)
     }
 
     /// The devices to shut down at quit: those Blitz booted, minus any the last

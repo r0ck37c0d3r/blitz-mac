@@ -24,6 +24,9 @@ extension MCPExecutor {
 
     private func resolveDeviceTarget(_ requested: String?) async -> Result<DeviceTarget, DeviceTargetError> {
         let requested = requested?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A fresh list: the tools must not start idb or simctl against a device
+        // that does not exist or is shut down (a raw idb dump, a 30 s screenshot wait).
+        await appState.simulatorManager.loadSimulators()
         let state = await MainActor.run { () -> (selected: String?, sims: [String: SimulatorInfo]) in
             let sims = appState.simulatorManager.simulators
             return (appState.simulatorManager.bootedDeviceId,
@@ -44,10 +47,26 @@ extension MCPExecutor {
         }
         // Only an exact model match gives a size: a guessed size would make
         // screenshot pixels and overlay positions disagree with tap points.
+        if let problem = Self.deviceTargetProblem(udid: udid, simulators: Array(state.sims.values)) {
+            return .failure(DeviceTargetError(text: problem))
+        }
         let sim = state.sims[udid]
         let screen = SimulatorConfigDatabase.exactConfig(name: sim?.name, deviceTypeIdentifier: sim?.deviceTypeIdentifier)
             .map { CGSize(width: $0.widthPoints, height: $0.heightPoints) }
         return .success(DeviceTarget(udid: udid, screenPoints: screen, name: sim?.name))
+    }
+
+    /// Why the device tools cannot act on `udid`, or nil when they can. An empty
+    /// list (simctl failed) blocks nothing.
+    static func deviceTargetProblem(udid: String, simulators: [SimulatorInfo]) -> String? {
+        guard !simulators.isEmpty else { return nil }
+        guard let sim = simulators.first(where: { $0.udid == udid }) else {
+            return "Error: no simulator has the udid \(udid). Call simulator_list_devices for the udids."
+        }
+        guard sim.isBooted else {
+            return "Error: \(sim.name) (\(udid)) is not booted (state: \(sim.state)). Boot it with simulator_select_device, then call the tool again."
+        }
+        return nil
     }
 
     /// Simulator UDIDs are UUIDs; physical device UDIDs are not.

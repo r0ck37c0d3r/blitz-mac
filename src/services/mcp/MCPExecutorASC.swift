@@ -1500,7 +1500,7 @@ extension MCPExecutor {
         let raw = await MainActor.run { () -> [String: Any] in
             let asc = appState.ascManager
             guard let appId = asc.app?.id else {
-                return ["error": "No app connected. Set up ASC credentials first."]
+                return ["error": "No app connected. Set up ASC credentials first.", "failed": true]
             }
 
             let requestedVersion = args["version"] as? String
@@ -1513,7 +1513,7 @@ extension MCPExecutor {
             }) {
                 version = rejected.attributes.versionString
             } else {
-                return ["error": "No rejected version found.", "appId": appId]
+                return ["message": "No rejected version found.", "appId": appId]
             }
 
             asc.loadCachedFeedback(appId: appId, versionString: version)
@@ -1546,15 +1546,17 @@ extension MCPExecutor {
                 ]
             }
 
-            return [
-                "error": Self.noRejectionFeedbackMessage(
-                    version: version,
-                    webSessionAllowed: AppleWebSessionConsent.shared.isAllowed,
-                    signedIn: asc.appleWebSessionStatus["signedIn"] as? Bool ?? false
-                ),
-                "appId": appId,
-                "version": version
-            ]
+            let allowed = AppleWebSessionConsent.shared.isAllowed
+            let signedIn = asc.appleWebSessionStatus["signedIn"] as? Bool ?? false
+            let message = Self.noRejectionFeedbackMessage(version: version, webSessionAllowed: allowed, signedIn: signedIn)
+            // Without the session the tool could not look; with it, "nothing stored" is an answer.
+            guard allowed, signedIn else {
+                return ["error": message, "appId": appId, "version": version, "failed": true]
+            }
+            return ["message": message, "appId": appId, "version": version]
+        }
+        if raw["failed"] as? Bool == true, let message = raw["error"] as? String {
+            return Self.toolError("Error: \(message)")
         }
         return mcpJSON(raw)
     }
