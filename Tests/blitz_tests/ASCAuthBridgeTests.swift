@@ -129,7 +129,7 @@ private func runASCShim(allowed: Bool?, _ arguments: [String]) throws -> (status
     let bridge = ASCAuthBridge(blitzRoot: root, fileManager: fileManager)
     try bridge.installCLIShims()
     let fake = bridge.binDirectory.appendingPathComponent("asc-real")
-    try "#!/bin/sh\necho \"ran: $*\"\n".write(to: fake, atomically: true, encoding: .utf8)
+    try "#!/bin/sh\necho \"ran: $*\"\necho \"auto-login-off=${ASC_WEB_NO_AUTO_LOGIN:-}\" >&2\n".write(to: fake, atomically: true, encoding: .utf8)
     try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
     if let allowed {
         let settings = try JSONSerialization.data(withJSONObject: ["appleWebSessionAllowed": allowed, "showCursor": true])
@@ -156,6 +156,11 @@ private func runASCShim(allowed: Bool?, _ arguments: [String]) throws -> (status
         ["--debug", "web", "apps", "create"],
         ["validate", "--app", "1", "--deep"],
         ["validate", "--deep=true", "--app", "1"],
+        ["cloudkit", "console", "login", "--apple-id", "a@example.com"],
+        ["cloudkit", "tokens", "list"],
+        ["cloudkit", "schema", "deploy", "--container", "c", "--confirm"],
+        ["cloudkit", "--debug", "schema", "history"],
+        ["versions", "rating-reset", "view", "--app", "1"],
     ]
     for allowed in [false, nil] as [Bool?] {
         for arguments in refused {
@@ -177,6 +182,10 @@ private func runASCShim(allowed: Bool?, _ arguments: [String]) throws -> (status
         ["validate", "--app", "1"],
         ["validate", "--app", "1", "--deep=false"],
         ["webhooks", "list"],
+        ["apps", "list", "--deep"],
+        ["cloudkit", "teams", "list"],
+        ["cloudkit", "schema", "export", "--container", "c"],
+        ["versions", "list", "--app", "1"],
         [],
     ]
     for arguments in passes {
@@ -184,9 +193,12 @@ private func runASCShim(allowed: Bool?, _ arguments: [String]) throws -> (status
         #expect(result.status == 0, "\(arguments)")
         #expect(result.out == "ran: \(arguments.joined(separator: " "))\n", "\(arguments)")
     }
-    for arguments in [["web", "privacy", "pull"], ["validate", "--deep"]] {
+    for arguments in [["web", "privacy", "pull"], ["validate", "--deep"], ["cloudkit", "console", "login"]] {
         let result = try runASCShim(allowed: true, arguments)
         #expect(result.status == 0, "\(arguments)")
         #expect(result.out == "ran: \(arguments.joined(separator: " "))\n", "\(arguments)")
+        #expect(result.err == "auto-login-off=\n", "\(arguments)")
     }
+    // While off, the CLI may not sign in on its own in any command.
+    #expect(try runASCShim(allowed: false, ["builds", "list"]).err == "auto-login-off=1\n")
 }

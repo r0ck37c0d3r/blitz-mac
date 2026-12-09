@@ -76,8 +76,8 @@ struct DeviceSelectorView: View {
         // 1. Stop the current stream
         await appState.simulatorStream.stopStreaming()
 
-        // 2. Shut down the old simulator, only when Blitz booted it
-        if let oldId, manager.bootLedger.didBoot(oldId) {
+        // 2. Shut down the old simulator, only while it runs the boot Blitz started
+        if let oldId, manager.isRunningBlitzBoot(oldId) {
             let service = SimulatorService()
             try? await service.shutdown(udid: oldId)
             manager.recordShutdown(udid: oldId)

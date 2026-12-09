@@ -67,16 +67,18 @@ actor IDBClient {
     /// A reused shell that turns out to be dead (the simulator rebooted since it
     /// started) is replaced and the command sent once more; a fresh shell's
     /// failure is reported as is.
-    private func runInShell(udid: String, command: String, extraTimeout: Double = 0) async throws {
-        let timeout = Self.baseTimeout + extraTimeout
+    /// Returns what the command printed.
+    @discardableResult
+    private func runInShell(udid: String, command: String, extraTimeout: Double = 0, timeout: Double? = nil) async throws -> String {
+        let timeout = timeout ?? (Self.baseTimeout + extraTimeout)
         let (session, reused) = try ensureShell(udid: udid)
         do {
-            try await session.send(command, timeout: timeout)
+            return try await session.send(command, timeout: timeout)
         } catch {
             guard Self.shouldRetryOnFreshShell(after: error, sessionWasReused: reused) else { throw error }
             if shells[udid] === session { shells[udid] = nil }
             let (fresh, _) = try ensureShell(udid: udid)
-            try await fresh.send(command, timeout: timeout)
+            return try await fresh.send(command, timeout: timeout)
         }
     }
 
@@ -158,12 +160,17 @@ actor IDBClient {
         try await runInShell(udid: udid, command: cmd, extraTimeout: duration ?? 0)
     }
 
-    // MARK: - Direct commands (less latency-sensitive)
+    /// Seconds one hit test may take. idb itself gives up after 5 s.
+    static let hitTestTimeout: Double = 8
 
     /// The accessibility element at a point: what a tap there would reach.
+    /// Through the shell: about 20 ms, against 150 ms and a Python start for a
+    /// one-shot `idb`, and a screen needs one per element.
     func describePoint(udid: String, x: Double, y: Double) async throws -> String {
-        try await runDirect(["ui", "describe-point", "--json", "--udid", udid, Self.arg(x), Self.arg(y)])
+        try await runInShell(udid: udid, command: "ui describe-point --json \(Self.arg(x)) \(Self.arg(y))", timeout: Self.hitTestTimeout)
     }
+
+    // MARK: - Direct commands (less latency-sensitive)
 
     /// Describe the full UI hierarchy
     func describeAll(udid: String) async throws -> String {

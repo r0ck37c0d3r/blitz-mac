@@ -15,6 +15,8 @@ private func makeFakeIdbShell(ignoreSIGTERM: Bool = false) throws -> URL {
     while IFS= read -r line; do
       case "$line" in
         ok*) echo "SUCCESS=1" ;;
+        print*) echo '{"type":"Button"}'; echo "second line"; echo "SUCCESS=1" ;;
+        noisyfail*) echo "partial"; echo "boom" >&2; echo "SUCCESS=0" ;;
         slow*) sleep 1; echo "SUCCESS=1" ;;
         fail*) echo "SimulatorKit is required for HID interactions" >&2; echo "SUCCESS=0" ;;
         die*) echo "idb ui button: error: invalid choice" >&2; exit 2 ;;
@@ -78,10 +80,10 @@ private func makeFakeIdbShell(ignoreSIGTERM: Bool = false) throws -> URL {
     defer { session.terminate() }
     // The second command waits about 1 s behind the first; its 0.6 s limit
     // counts from when it is written, so it must not time out while queued.
-    async let first: Void = session.send("slow type", timeout: 3)
+    async let first: String = session.send("slow type", timeout: 3)
     try await Task.sleep(for: .milliseconds(100))
     try await session.send("ok tap", timeout: 0.6)
-    try await first
+    _ = try await first
     #expect(session.isUsable)
 }
 
@@ -102,4 +104,14 @@ private func makeFakeIdbShell(ignoreSIGTERM: Bool = false) throws -> URL {
     } catch let IDBShellSession.Failure.unusable(command) {
         #expect(command == "ok tap")
     }
+}
+
+@Test func idbShellReturnsWhatTheCommandPrinted() async throws {
+    let session = try IDBShellSession(executable: try makeFakeIdbShell().path, arguments: ["shell", "--no-prompt"])
+    defer { session.terminate() }
+    #expect(try await session.send("print point", timeout: 5) == "{\"type\":\"Button\"}\nsecond line")
+    #expect(try await session.send("ok tap", timeout: 5) == "")
+    // Output of a failed command does not leak into the next answer.
+    await #expect(throws: IDBShellSession.Failure.self) { try await session.send("noisyfail", timeout: 5) }
+    #expect(try await session.send("print point", timeout: 5) == "{\"type\":\"Button\"}\nsecond line")
 }

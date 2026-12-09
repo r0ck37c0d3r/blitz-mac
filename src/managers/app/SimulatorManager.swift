@@ -16,14 +16,31 @@ final class SimulatorManager {
     /// Records the result of a `SimulatorService.boot` call made by Blitz:
     /// `didBoot` is false when the device was already booted.
     func recordBoot(udid: String, didBoot: Bool) {
+        stateChanges += 1
         bootLedger.recordBoot(udid: udid, didBoot: didBoot, bootPID: didBoot ? SimulatorBootProcess.pid(udid: udid) : nil)
         Self.logger.notice("Simulator \(udid, privacy: .public): \(didBoot ? "booted by Blitz" : "was already booted, not Blitz's to shut down", privacy: .public)")
     }
 
     /// Records that Blitz shut a simulator down.
     func recordShutdown(udid: String) {
+        stateChanges += 1
         bootLedger.recordShutdown(udid: udid)
     }
+
+    /// Whether `udid` still runs the boot Blitz started, so Blitz may shut it
+    /// down (the rule quit uses: same `launchd_sim` pid).
+    func isRunningBlitzBoot(_ udid: String) -> Bool {
+        bootLedger.udidsToShutDownAtQuit(simulators: simulators, currentBootPID: SimulatorBootProcess.pid(udid:)).contains(udid)
+    }
+
+    /// Boots, shutdowns and selections Blitz made. A device list fetched across
+    /// one may be older than it and must not undo it.
+    @ObservationIgnored private var stateChanges = 0
+    @ObservationIgnored private var loadSequence = 0
+    @ObservationIgnored private var appliedSequence = 0
+    /// The selection that stopped while nothing else was booted; reported as
+    /// replaced when a refresh later picks another device.
+    @ObservationIgnored private var stoppedSelection: String?
 
     /// The selection the last list refresh replaced because that device stopped
     /// (see `resolveSelection`). The device tools report it once, so an agent
@@ -32,8 +49,10 @@ final class SimulatorManager {
 
     /// An explicit choice by the user or an agent.
     func select(udid: String) {
+        stateChanges += 1
         bootedDeviceId = udid
         replacedSelection = nil
+        stoppedSelection = nil
     }
 
     func takeReplacedSelection() -> String? {
@@ -43,26 +62,51 @@ final class SimulatorManager {
 
     func loadSimulators() async {
         let client = SimctlClient()
-        do {
-            let devices = try await client.listDevices()
-            simulators = devices.map { device in
-                SimulatorInfo(
-                    udid: device.udid,
-                    name: device.name,
-                    state: device.state,
-                    deviceTypeIdentifier: device.deviceTypeIdentifier,
-                    lastBootedAt: device.lastBootedAt
-                )
+        for attempt in 0..<3 {
+            loadSequence += 1
+            let sequence = loadSequence
+            let changes = stateChanges
+            do {
+                let devices = try await client.listDevices()
+                // Blitz booted, shut down or selected a device while simctl
+                // ran: this list may predate that, so ask again.
+                if stateChanges != changes, attempt < 2 { continue }
+                // A list asked for later was applied already.
+                guard sequence > appliedSequence else { return }
+                appliedSequence = sequence
+                simulators = devices.map { device in
+                    SimulatorInfo(
+                        udid: device.udid,
+                        name: device.name,
+                        state: device.state,
+                        deviceTypeIdentifier: device.deviceTypeIdentifier,
+                        lastBootedAt: device.lastBootedAt
+                    )
+                }
+                let previous = bootedDeviceId
+                bootedDeviceId = Self.resolveSelection(current: previous, simulators: simulators)
+                let change = Self.selectionChange(previous: previous, now: bootedDeviceId, stopped: stoppedSelection)
+                if let replaced = change.replaced { replacedSelection = replaced }
+                stoppedSelection = change.stopped
+                bootLedger.forgetStopped(simulators: simulators)
+            } catch {
+                print("Failed to load simulators: \(error)")
             }
-            let previous = bootedDeviceId
-            bootedDeviceId = Self.resolveSelection(current: previous, simulators: simulators)
-            if let previous, let now = bootedDeviceId, previous != now {
-                replacedSelection = previous
-            }
-            bootLedger.forgetStopped(simulators: simulators)
-        } catch {
-            print("Failed to load simulators: \(error)")
+            return
         }
+    }
+
+    /// What a refresh that moved the selection from `previous` to `now` means.
+    /// `replaced` is the selection to report as replaced: the one that just
+    /// stopped, or the one that stopped earlier (`stopped`) while nothing else
+    /// was booted, when another device is selected now.
+    nonisolated static func selectionChange(previous: String?, now: String?, stopped: String?) -> (replaced: String?, stopped: String?) {
+        if let previous {
+            if now == previous { return (nil, nil) }
+            return now == nil ? (nil, previous) : (previous, nil)
+        }
+        guard let now else { return (nil, stopped) }
+        return (stopped != nil && stopped != now ? stopped : nil, nil)
     }
 
     /// The device to keep selected after the list is refreshed: the current

@@ -186,8 +186,10 @@ struct ASCAuthBridge {
     /// Runs the same `asc` that `ASCCLI.resolveExecutable` picks, with the
     /// same defaults for `ASC_CONFIG_PATH` and `ASC_BYPASS_KEYCHAIN`, and the
     /// CLI's usage telemetry off (`DO_NOT_TRACK`) unless the caller set it.
-    /// It refuses `asc web ...` and `asc validate --deep` while Apple ID web
-    /// session features are off: those use the CLI's own Apple ID login.
+    /// While Apple ID web session features are off it refuses the commands
+    /// that use the CLI's own Apple ID login (`asc web ...`, `asc validate
+    /// --deep`, the CloudKit Console ones, `asc versions rating-reset`) and
+    /// sets `ASC_WEB_NO_AUTO_LOGIN`, so no other command signs in.
     func wrapperScript() -> String {
         let paths = ASCCLI.candidates(blitzRoot: blitzRoot)
         let candidates = paths.map(shellQuote).joined(separator: " ")
@@ -223,37 +225,50 @@ struct ASCAuthBridge {
             export DO_NOT_TRACK='1'
         fi
 
-        # Commands that use the Apple ID web session run only while the user
-        # allows that session in Blitz (appleWebSessionAllowed in settings.json).
-        web_command=""
-        skip_next=0
-        for arg in "$@"; do
-            if [ "$skip_next" = 1 ]; then
-                skip_next=0
-                continue
+        # The CLI keeps its own Apple ID login. While the user has Apple ID web
+        # session features off in Blitz (appleWebSessionAllowed in settings.json),
+        # the commands that sign in or say they use that login are refused, and
+        # no other command may sign in on its own.
+        allowed="$(/usr/bin/plutil -extract appleWebSessionAllowed raw -o - \(shellQuote(settingsURL.path)) 2>/dev/null || true)"
+        if [ "$allowed" != "true" ]; then
+            if [ -z "${ASC_WEB_NO_AUTO_LOGIN:-}" ]; then
+                export ASC_WEB_NO_AUTO_LOGIN='1'
             fi
-            case "$arg" in
-                -profile|--profile|-error-format|--error-format|-report|--report|-report-file|--report-file)
-                    skip_next=1 ;;
-                -*) ;;
-                web)
-                    web_command="asc web"
-                    break ;;
-                validate)
-                    for flag in "$@"; do
-                        case "$flag" in
-                            -deep=false|--deep=false|-deep=0|--deep=0) ;;
-                            -deep|--deep|-deep=*|--deep=*) web_command="asc validate --deep" ;;
-                        esac
-                    done
-                    break ;;
-                *) break ;;
-            esac
-        done
 
-        if [ -n "$web_command" ]; then
-            allowed="$(/usr/bin/plutil -extract appleWebSessionAllowed raw -o - \(shellQuote(settingsURL.path)) 2>/dev/null || true)"
-            if [ "$allowed" != "true" ]; then
+            # The first three words that are not flags name the command.
+            w1="" w2="" w3="" deep=0 skip_next=0
+            for arg in "$@"; do
+                if [ "$skip_next" = 1 ]; then
+                    skip_next=0
+                    continue
+                fi
+                case "$arg" in
+                    -deep=false|--deep=false|-deep=0|--deep=0) ;;
+                    -deep|--deep|-deep=*|--deep=*) deep=1 ;;
+                    -profile|--profile|-error-format|--error-format|-report|--report|-report-file|--report-file)
+                        if [ -z "$w1" ]; then skip_next=1; fi ;;
+                    -*) ;;
+                    *)
+                        if [ -z "$w1" ]; then w1="$arg"
+                        elif [ -z "$w2" ]; then w2="$arg"
+                        elif [ -z "$w3" ]; then w3="$arg"
+                        fi ;;
+                esac
+            done
+
+            web_command=""
+            case "$w1 $w2 $w3" in
+                "web "*) web_command="asc web" ;;
+                "cloudkit console "*|"cloudkit keys "*|"cloudkit tokens "*|"cloudkit telemetry "*|"cloudkit logs "*|"cloudkit admin "*)
+                    web_command="asc cloudkit $w2" ;;
+                "cloudkit schema deploy"|"cloudkit schema history")
+                    web_command="asc cloudkit schema $w3" ;;
+                "versions rating-reset "*) web_command="asc versions rating-reset" ;;
+                "validate "*)
+                    if [ "$deep" = 1 ]; then web_command="asc validate --deep"; fi ;;
+            esac
+
+            if [ -n "$web_command" ]; then
                 echo "asc: $web_command uses your Apple ID web session. Turn on Apple ID web session features in Blitz (Settings > Apple ID, or the asc_web_auth tool), then run the command again." >&2
                 exit 1
             fi

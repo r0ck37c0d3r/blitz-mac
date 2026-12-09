@@ -66,15 +66,26 @@ redirect is checked (`IrisService.validatedURL`, `IrisRedirectGuard`). The
 bundled skill scripts that send the cookie open URLs with a urllib opener that
 refuses redirects.
 
-**The CLI's own login.** `asc web ...` commands and `asc validate --deep` use
-the same kind of endpoints with a login the CLI keeps itself (`asc web auth
-login`), not Blitz's session. The shim `~/.blitz/bin/asc` refuses both while
-the setting is off: it reads `appleWebSessionAllowed` from
-`~/.blitz/settings.json` with `plutil` on each such call, prints what to turn
-on and exits 1. Root flags before the command (`--profile X web ...`) are
-skipped; `validate` without `--deep` runs. The gate is in the shim only: the
-binary it wraps (`~/.blitz/bin/asc-real`, a Homebrew `asc`) run by its own path
-is not gated.
+**The CLI's own login.** Some CLI commands use the same kind of endpoints with
+a login the CLI keeps itself (`asc web auth login`, `asc cloudkit console
+login`), not Blitz's session. The shim `~/.blitz/bin/asc` reads
+`appleWebSessionAllowed` from `~/.blitz/settings.json` with `plutil` on every
+call. While it is not `true` the shim:
+
+- refuses, with a message that says what to turn on and exit 1, the commands
+  whose help says they use that login: `asc web ...`, `asc validate --deep`,
+  `asc cloudkit console|keys|tokens|telemetry|logs|admin`, `asc cloudkit schema
+  deploy|history` and `asc versions rating-reset`. The command is named by the
+  first three words that are not flags; root flags with a value before it
+  (`--profile X web ...`) are skipped. This is a list by name, made from the
+  help of the pinned release: check it when the pin is bumped
+  (`asc capabilities --status web-session`).
+- sets `ASC_WEB_NO_AUTO_LOGIN=1` (unless the caller set it), so no other
+  command signs in on its own.
+
+A command that is not on the list and finds a session the user stored in the
+CLI earlier still runs. The gate is in the shim only: the binary it wraps
+(`~/.blitz/bin/asc-real`, a Homebrew `asc`) run by its own path is not gated.
 
 ## The native API client
 

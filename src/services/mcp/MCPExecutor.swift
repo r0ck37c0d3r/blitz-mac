@@ -77,6 +77,12 @@ actor MCPExecutor {
             return Self.toolError(lengthError)
         }
 
+        // Before the approval alert, so the wait cannot push a late approval
+        // past the helper's limit (executeTool waits again; that one is instant).
+        if name == "asc_create_version" || name == "asc_open_submit_preview" {
+            await waitForASCProjectData()
+        }
+
         // Pre-navigate for ASC form tools so the user sees the target tab before approving.
         var previousNavigation: NavigationState?
         if name == "asc_fill_form" || name == "asc_create_version" || name == "asc_open_submit_preview"
@@ -219,9 +225,12 @@ actor MCPExecutor {
             checkbox.state = .off
             alert.accessoryView = checkbox
 
-            let timer = Timer.scheduledTimer(withTimeInterval: MCPExecutor.approvalTimeoutSeconds, repeats: false) { _ in
+            // Common modes: runModal spins the run loop in the modal panel
+            // mode, where a default-mode timer never fires.
+            let timer = Timer(timeInterval: MCPExecutor.approvalTimeoutSeconds, repeats: false) { _ in
                 NSApp.abortModal()
             }
+            RunLoop.main.add(timer, forMode: .common)
 
             let response = alert.runModal()
             timer.invalidate()

@@ -47,6 +47,7 @@ private actor FakeBackend: DeviceToolBackend {
     var screenshotPixels = CGSize(width: 1179, height: 2556)
 
     func setFailOn(_ name: String?) { failOn = name }
+    func setDescribeOutput(_ json: String) { describeOutput = json }
     func setDescribeFailures(_ count: Int, error: Error? = nil) {
         describeFailures = count
         if let error { describeError = error }
@@ -272,15 +273,15 @@ private func isError(_ result: [String: Any]) -> Bool { result["isError"] as? Bo
 
 @Test func accessibilityTargetLookup() throws {
     let elements = try AccessibilityElement.parseList(describeFixture)
-    guard case .found(let byLabel, let labelMatches) = AccessibilitySummary.findTarget(.label("sign in"), in: elements, fallbackScreen: nil) else {
+    guard case .found(let labelFound, let labelMatches) = AccessibilitySummary.findTarget(.label("sign in"), in: elements, fallbackScreen: nil) else {
         Issue.record("label lookup failed"); return
     }
-    #expect(byLabel.center == CGPoint(x: 196.5, y: 422))
+    #expect(labelFound.first?.center == CGPoint(x: 196.5, y: 422))
     #expect(labelMatches == 2)
-    guard case .found(let byID, _) = AccessibilitySummary.findTarget(.identifier("signInButton"), in: elements, fallbackScreen: nil) else {
+    guard case .found(let idFound, _) = AccessibilitySummary.findTarget(.identifier("signInButton"), in: elements, fallbackScreen: nil) else {
         Issue.record("identifier lookup failed"); return
     }
-    #expect(byID.type == "Button")
+    #expect(idFound.first?.type == "Button")
     #expect(AccessibilitySummary.findTarget(.label("Nope"), in: elements, fallbackScreen: nil) == .notFound)
     #expect(AccessibilitySummary.findTarget(.label("Terms"), in: elements, fallbackScreen: nil) == .offScreen(matchCount: 1))
     #expect(throws: DeviceStep.ParseError.self) { try AccessibilityElement.parseList("idb: error") }
@@ -744,4 +745,48 @@ private func element(_ type: String, _ label: String?, _ x: Double, _ y: Double,
     #expect(tapText.contains("under another element at its centre"))
     #expect(tapText.contains("Nothing was tapped"))
     #expect(!(await backend.calls).contains { $0.hasPrefix("tap") })
+}
+
+@Test func tapByLabelUsesTheFirstMatchATapCanReach() async {
+    let backend = FakeBackend()
+    await backend.setDescribeOutput("""
+    [
+      {"type": "Application", "AXLabel": "Demo", "frame": {"x": 0, "y": 0, "width": 393, "height": 852}, "enabled": true},
+      {"type": "Button", "AXLabel": "Edit", "frame": {"x": 300, "y": 90, "width": 60, "height": 40}, "enabled": true},
+      {"type": "Button", "AXLabel": "Edit", "frame": {"x": 300, "y": 300, "width": 60, "height": 40}, "enabled": true}
+    ]
+    """)
+    // The first "Edit" (centre 330, 110) is under a header; the second is clear.
+    let header = #"{"type":"Heading","AXLabel":"Lists","frame":{"x":0,"y":90,"width":393,"height":50}}"#
+    await backend.setPointOutput(x: 330, y: 110, header)
+    let runner = makeRunner(backend, GestureLog())
+
+    let tapped = await runner.run(tool: "device_tap", arguments: ["label": "Edit"], target: target)
+    #expect(tapped["isError"] as? Bool != true)
+    let text = (tapped["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    #expect(text.contains("the first match a tap can reach, of 2"))
+    #expect((await backend.calls).contains("tap 330 320"))
+
+    // Both covered: refused, and the message says so.
+    await backend.setPointOutput(x: 330, y: 320, header)
+    let refused = await runner.run(tool: "device_tap", arguments: ["label": "Edit"], target: target)
+    #expect(refused["isError"] as? Bool == true)
+    let refusedText = (refused["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+    #expect(refusedText.contains("Each of the 2 on-screen elements"))
+    #expect((await backend.calls).filter { $0.hasPrefix("tap") }.count == 1)
+}
+
+@Test func aStoppedSelectionIsReportedWhenAnotherDeviceIsPickedLater() {
+    // Still booted, or nothing selected and nothing booted: nothing to report.
+    #expect(SimulatorManager.selectionChange(previous: "X", now: "X", stopped: nil) == (nil, nil))
+    #expect(SimulatorManager.selectionChange(previous: nil, now: nil, stopped: nil) == (nil, nil))
+    // X stopped and Y was picked in the same refresh.
+    #expect(SimulatorManager.selectionChange(previous: "X", now: "Y", stopped: nil) == ("X", nil))
+    // X stopped with nothing else booted; a later refresh picks Y.
+    #expect(SimulatorManager.selectionChange(previous: "X", now: nil, stopped: nil) == (nil, "X"))
+    #expect(SimulatorManager.selectionChange(previous: nil, now: nil, stopped: "X") == (nil, "X"))
+    #expect(SimulatorManager.selectionChange(previous: nil, now: "Y", stopped: "X") == ("X", nil))
+    // X itself came back: the same device, nothing to report.
+    #expect(SimulatorManager.selectionChange(previous: nil, now: "X", stopped: "X") == (nil, nil))
+    #expect(SimulatorManager.selectionChange(previous: nil, now: "Y", stopped: nil) == (nil, nil))
 }

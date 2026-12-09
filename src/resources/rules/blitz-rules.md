@@ -67,7 +67,7 @@ If `asc` is not on PATH, add it: `export PATH="$HOME/.blitz/bin:$PATH"`
 
 ### Apple ID web session
 
-Some tasks use the user's Apple ID web session against Apple's internal App Store Connect endpoints, which are not part of the official API: the skills `asc-app-create-ui`, `asc-iap-attach` and `asc-team-key-create` (they read `~/.blitz/asc-agent/web-session.json`), and the CLI commands `asc web ...` (for example in `asc-privacy-nutrition-labels`) and `asc validate --deep`, which keep their own login and stop with a message while the features are off.
+Some tasks use the user's Apple ID web session against Apple's internal App Store Connect endpoints, which are not part of the official API: the skills `asc-app-create-ui`, `asc-iap-attach` and `asc-team-key-create` (they read `~/.blitz/asc-agent/web-session.json`), and the CLI commands that keep their own Apple ID login (`asc web ...`, for example in `asc-privacy-nutrition-labels`, `asc validate --deep`, the CloudKit Console commands and `asc versions rating-reset`), which stop with a message while the features are off.
 
 - These are available only when the user has turned on Apple ID web session features in Blitz. `app_get_state` reports it in `appleWebSession` (`allowed`, `signedIn`).
 - To get a session, call `asc_web_auth`. If the features are off, it shows the user the choice; with a session already stored it returns at once. After a 401, call it with `forceLogin: true`.

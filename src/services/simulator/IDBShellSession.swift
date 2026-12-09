@@ -4,9 +4,11 @@ import Foundation
 ///
 /// Protocol (fb-idb `idb/cli/commands/shell.py`): each command line written to
 /// stdin is answered on stdout with `SUCCESS=1`, or with `SUCCESS=0` after the
-/// error text on stderr. Argument errors and unexpected exceptions end the
-/// process instead. `send` waits for that answer, so a failed tap or swipe
-/// surfaces as a thrown error rather than being lost.
+/// error text on stderr; what the command prints (the JSON of `ui
+/// describe-point`) comes on stdout before that line. Argument errors and
+/// unexpected exceptions end the process instead. `send` waits for that answer,
+/// so a failed tap or swipe surfaces as a thrown error rather than being lost,
+/// and returns the printed lines.
 ///
 /// Commands are serialised: one is written only after the previous one was
 /// answered, and its timeout starts when it is written, so a command queued
@@ -41,10 +43,11 @@ final class IDBShellSession: @unchecked Sendable {
     private struct Pending {
         let id: UInt64
         let command: String
-        let continuation: CheckedContinuation<Void, Error>
+        let continuation: CheckedContinuation<String, Error>
     }
 
     private static let maxStderrBytes = 16 * 1024
+    private static let maxOutputBytes = 4 * 1024 * 1024
 
     private let process: Process
     private let stdin: FileHandle
@@ -53,6 +56,9 @@ final class IDBShellSession: @unchecked Sendable {
     private var nextID: UInt64 = 0
     private var stdoutBuffer = Data()
     private var stderrBuffer = Data()
+    /// Lines the command in progress printed before its `SUCCESS=` answer.
+    private var output: [String] = []
+    private var outputBytes = 0
     private var exited = false
     /// Set when a command timed out; the session takes no more commands.
     private var poisoned = false
@@ -109,7 +115,9 @@ final class IDBShellSession: @unchecked Sendable {
 
     /// Send one command and wait for its `SUCCESS=` answer. Waits for earlier
     /// commands first; `timeout` counts from when this command is written.
-    func send(_ command: String, timeout: Double) async throws {
+    /// Returns what the command printed on stdout.
+    @discardableResult
+    func send(_ command: String, timeout: Double) async throws -> String {
         await acquireTurn()
         defer { releaseTurn() }
 
@@ -130,7 +138,7 @@ final class IDBShellSession: @unchecked Sendable {
         }
         defer { timeoutTask.cancel() }
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             lock.lock()
             if poisoned {
                 lock.unlock()
@@ -144,6 +152,8 @@ final class IDBShellSession: @unchecked Sendable {
                 continuation.resume(throwing: Failure.shellExited(command: command, status: status, message: message))
                 return
             }
+            output.removeAll()
+            outputBytes = 0
             pending.append(Pending(id: id, command: command, continuation: continuation))
             lock.unlock()
 
@@ -191,7 +201,7 @@ final class IDBShellSession: @unchecked Sendable {
     // MARK: - Output handling
 
     private func consumeStdout(_ data: Data) {
-        var succeeded: [Pending] = []
+        var succeeded: [(request: Pending, output: String)] = []
         var failed: [Pending] = []
         lock.lock()
         stdoutBuffer.append(data)
@@ -200,19 +210,28 @@ final class IDBShellSession: @unchecked Sendable {
             stdoutBuffer.removeSubrange(stdoutBuffer.startIndex...newline)
             let line = String(decoding: lineData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             // After a timeout, answers cannot be matched to commands any more.
-            guard line.hasPrefix("SUCCESS="), !poisoned, !pending.isEmpty else { continue }
+            guard !poisoned, !pending.isEmpty else { continue }
+            guard line.hasPrefix("SUCCESS=") else {
+                if outputBytes + line.utf8.count <= Self.maxOutputBytes {
+                    output.append(line)
+                    outputBytes += line.utf8.count
+                }
+                continue
+            }
             let request = pending.removeFirst()
             if line == "SUCCESS=1" {
-                succeeded.append(request)
+                succeeded.append((request, output.joined(separator: "\n")))
                 stderrBuffer.removeAll()
             } else {
                 failed.append(request)
             }
+            output.removeAll()
+            outputBytes = 0
         }
         lock.unlock()
 
-        for request in succeeded {
-            request.continuation.resume()
+        for answer in succeeded {
+            answer.request.continuation.resume(returning: answer.output)
         }
         guard !failed.isEmpty else { return }
         // idb prints the error to stderr just before SUCCESS=0 on stdout; the

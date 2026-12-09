@@ -251,17 +251,27 @@ struct DeviceToolRunner: Sendable {
             throw DeviceStep.ParseError(message: "No element with \(what) on screen. Call device_describe_screen to see the elements.")
         case .offScreen(let count):
             throw DeviceStep.ParseError(message: "The element with \(what) is off screen (\(count) match(es), none visible); scroll it into view with device_swipe first. Nothing was tapped.")
-        case .found(let element, let matchCount):
-            if let cover = await coveredElements(among: [element], udid: target.udid).first {
-                throw DeviceStep.ParseError(message: "The element with \(what) is under another element at its centre (\(AccessibilitySummary.line(for: cover.by))), so a tap would not reach it; scroll it clear with device_swipe first. Nothing was tapped.")
+        case .found(let matches, let matchCount):
+            // The first match a tap would reach: one under a header must not
+            // stop a visible one further down from being tapped.
+            let candidates = Array(matches.prefix(Self.tapCandidateLimit))
+            let covered = await coveredElements(among: candidates, udid: target.udid)
+            guard let element = candidates.first(where: { candidate in !covered.contains { $0.element == candidate } }) else {
+                let cover = covered[0]
+                let all = candidates.count > 1 ? "Each of the \(candidates.count) on-screen elements" : "The element"
+                throw DeviceStep.ParseError(message: "\(all) with \(what) is under another element at its centre (\(AccessibilitySummary.line(for: cover.by))), so a tap would not reach it; scroll it clear with device_swipe first. Nothing was tapped.")
             }
             let c = element.center
             var note = " on \(AccessibilitySummary.line(for: element))"
-            if matchCount > 1 { note += " (first of \(matchCount) matches)" }
+            if element != candidates[0] { note += " (the first match a tap can reach, of \(matchCount))" }
+            else if matchCount > 1 { note += " (first of \(matchCount) matches)" }
             if !element.enabled { note += " (disabled: the tap may have had no effect)" }
             return (Double(c.x), Double(c.y), note)
         }
     }
+
+    /// Most on-screen matches a label or identifier tap hit-tests.
+    static let tapCandidateLimit = 5
 
     // MARK: - Describe
 
@@ -280,9 +290,11 @@ struct DeviceToolRunner: Sendable {
         }
     }
 
-    /// Most elements one describe call hit-tests; the rest are listed unchecked.
-    static let hitTestLimit = 80
-    static let hitTestConcurrency = 8
+    /// Seconds one describe or label tap may spend on hit tests (about 20 ms
+    /// each, one at a time through the idb shell). Elements not reached by then
+    /// are treated as not covered, so a slow accessibility service costs this
+    /// much and no more.
+    static let hitTestBudget: Double = 6
 
     struct CoveredElement: Equatable {
         let element: AccessibilityElement
@@ -294,33 +306,19 @@ struct DeviceToolRunner: Sendable {
     /// toolbar or the status bar, with frames inside the screen; only a hit
     /// test at the centre tells. A hit test that fails counts as not covered.
     private func coveredElements(among candidates: [AccessibilityElement], udid: String) async -> [CoveredElement] {
-        let checked = Array(candidates.prefix(Self.hitTestLimit))
-        let backend = self.backend
-        var covered: [Int: AccessibilityElement] = [:]
-        var next = 0
-        await withTaskGroup(of: (Int, AccessibilityElement?).self) { group in
-            func add() {
-                guard next < checked.count else { return }
-                let index = next
-                let element = checked[index]
-                next += 1
-                group.addTask {
-                    let c = element.center
-                    guard let output = try? await backend.describePoint(udid: udid, x: Double(c.x), y: Double(c.y)),
-                          let hit = AccessibilitySummary.parseHit(output),
-                          AccessibilitySummary.isCovered(element, hit: hit.element, hitIsStatusBar: hit.isStatusBar) else {
-                        return (index, nil)
-                    }
-                    return (index, hit.element)
-                }
+        let deadline = ContinuousClock.now + .seconds(Self.hitTestBudget)
+        var covered: [CoveredElement] = []
+        for element in candidates {
+            if ContinuousClock.now >= deadline { break }
+            let c = element.center
+            guard let output = try? await backend.describePoint(udid: udid, x: Double(c.x), y: Double(c.y)),
+                  let hit = AccessibilitySummary.parseHit(output),
+                  AccessibilitySummary.isCovered(element, hit: hit.element, hitIsStatusBar: hit.isStatusBar) else {
+                continue
             }
-            for _ in 0..<Self.hitTestConcurrency { add() }
-            for await (index, by) in group {
-                if let by { covered[index] = by }
-                add()
-            }
+            covered.append(CoveredElement(element: element, by: hit.element))
         }
-        return covered.keys.sorted().map { CoveredElement(element: checked[$0], by: covered[$0]!) }
+        return covered
     }
 
     private func describe(target: DeviceTarget, arguments: [String: Any]) async throws -> String {

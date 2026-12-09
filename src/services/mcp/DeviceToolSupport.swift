@@ -410,8 +410,9 @@ enum AccessibilitySummary {
 
     /// Result of looking up a `device_tap` label or identifier.
     enum TargetLookup: Equatable {
-        /// The element to tap and how many elements matched in total.
-        case found(AccessibilityElement, matchCount: Int)
+        /// The on-screen matches, the one to prefer first, and how many
+        /// elements matched in total.
+        case found([AccessibilityElement], matchCount: Int)
         /// Elements match, but none has its centre on screen.
         case offScreen(matchCount: Int)
         case notFound
@@ -435,8 +436,8 @@ enum AccessibilitySummary {
             let c = $0.center
             return c.x >= 0 && c.y >= 0 && c.x <= screen.width && c.y <= screen.height
         }
-        guard let first = onScreen.first else { return .offScreen(matchCount: candidates.count) }
-        return .found(onScreen.first(where: \.isInteractive) ?? first, matchCount: candidates.count)
+        guard !onScreen.isEmpty else { return .offScreen(matchCount: candidates.count) }
+        return .found(onScreen.filter(\.isInteractive) + onScreen.filter { !$0.isInteractive }, matchCount: candidates.count)
     }
 
     private static func truncate(_ text: String, limit: Int = 80) -> String {

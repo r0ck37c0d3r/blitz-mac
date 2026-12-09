@@ -11,7 +11,7 @@
 - Build uploads can run as long as App Store processing takes
 - No telemetry. App Wall is removed
 - Opening a project through an agent waits for its App Store Connect data, so the next tool call no longer reports a missing version or no rejection while the data loads
-- The screen description no longer lists elements scrolled under a header, toolbar or the status bar, and a tap by label on one is refused
+- The screen description no longer lists elements scrolled under a header, toolbar or the status bar. A tap by label goes to the first match a tap can reach and is refused when there is none
 - When the selected simulator stops, device tools say so before they use another one
 - Device tools answer at once, with what to do next, when the simulator is shut down or the udid is unknown
 - New projects no longer let agents run curl without asking, and the shared agent folder no longer pre-approves python3
@@ -25,13 +25,14 @@
 - Shell integration keeps every byte it does not own, writes through a symlinked rc file, refuses read-only files and files with stray Blitz markers, and writes bash's block to the login file
 - Apple ID web session features (creating apps, attaching in-app purchases, App Review messages) need your permission, asked once. Turn them on or off and sign out in Settings > Apple ID. While they are off, Blitz sends nothing with your Apple ID session
 - The Apple ID session is sent only to App Store Connect and never across a redirect
-- The `asc` commands that use an Apple ID session (`asc web`, `asc validate --deep`) run only while Apple ID web session features are on
+- The `asc` commands that use an Apple ID session (`asc web`, `asc validate --deep`, CloudKit Console commands, rating reset) run only while Apple ID web session features are on
 - App Store Connect outages, rate limits and network failures are shown as that error with Retry, not as a missing bundle ID. Rate-limited requests are retried
 - iPad screenshots are required only when the app supports iPad. Submission history shows Apple's current state for each submission
 - Updates install where Blitz runs, with the same checks as the installer, can be cancelled, and always leave a working app. A failed update is reported at the next launch. Updates also refresh Python, fb-idb and the idb companion
 - The installer allows one install at a time and stops a stalled download. Setup downloads are verified by checksum. Logs are in `~/Library/Logs/Blitz/`
 - Removed the unused installer package, two code-signing exceptions and the camera permission
 - The MCP socket moved from `/tmp` to `~/.blitz/run/mcp.sock`. A slow client no longer blocks other requests, quitting one Blitz no longer breaks another, and a delivered request is never sent twice
+- An approval request nobody answers is now denied after 4 minutes; before, it stayed open and the agent's call timed out
 - Fixed a crash when an agent disconnected while a tool was running, and a crash at launch on a Codex config with an empty Blitz table
 - Command timeouts stop the whole process group and return the output read so far
 - Selecting a simulator works on Xcode 27, and Blitz keeps your choice while the device stays booted. Device tool results name the simulator they acted on
