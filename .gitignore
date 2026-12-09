@@ -38,5 +38,7 @@ yarn-error.log
 *.p8
 .mcpregistry_*
 
-# Internal notes: progress, to-dos, backlog (see AGENTS.md)
+# Internal notes and agent instructions: each maintainer keeps their own
 /internal/
+/AGENTS.md
+/CLAUDE.md

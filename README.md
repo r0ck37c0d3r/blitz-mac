@@ -149,7 +149,7 @@ For another MCP client, add a stdio server whose command is `~/.blitz/blitz-maco
 
 ## Development
 
-Single-target SwiftUI app built with Swift Package Manager; all app source is in `src/`. Architecture, commands and conventions are in [AGENTS.md](AGENTS.md).
+Single-target SwiftUI app built with Swift Package Manager; all app source is in `src/`. Build with `swift build`, test with `swift test`, run a dev copy with `./run.sh`. Topic docs are in [docs/](docs/).
 
 ```bash
 swift build
